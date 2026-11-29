@@ -319,7 +319,7 @@ class StatusbarMisc(context: Context) : ModPack(context) {
         val clockId = res.getIdentifier("clock", "id", mContext.packageName)
         val systemIconsId = res.getIdentifier("system_icons", "id", mContext.packageName)
         val contentsId = res.getIdentifier("status_bar_contents", "id", mContext.packageName)
-        val rightClockPadStartPx = mContext.toPx(2)
+        val rightClockPadStartPx = 0
         val rightClockPadEndPx = mContext.toPx(2)
         val shiftThresholdPx = -mContext.toPx(2).toFloat()
 
@@ -406,8 +406,9 @@ class StatusbarMisc(context: Context) : ModPack(context) {
                                     }
                                 }
                             }
-                            if (statusBarClock.paddingStart != rightClockPadStartPx ||
-                                statusBarClock.paddingEnd != rightClockPadEndPx
+                            if (statusBarClock.background == null &&
+                                (statusBarClock.paddingStart != rightClockPadStartPx ||
+                                    statusBarClock.paddingEnd != rightClockPadEndPx)
                             ) {
                                 statusBarClock.setPaddingRelative(rightClockPadStartPx, 0, rightClockPadEndPx, 0)
                             }
