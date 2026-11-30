@@ -20,8 +20,8 @@ val qsThemesPreferences = preferenceScreen {
 
         action(
             key = "qsThemePillowPreset",
-            title = stringRes("Пресет Nothing 7.3.0 (Подушечки)"),
-            summary = { stringRes("Применить цвета, градиент и скруглённый квадрат как на скрине") },
+            title = stringRes(R.string.qs_theme_pillow_preset_title),
+            summary = { stringRes(R.string.qs_theme_pillow_preset_desc) },
             onClick = { param ->
                 param.prefController.apply {
                     setBoolean(XposedKey.CUSTOM_QS_THEME, true)

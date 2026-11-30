@@ -96,6 +96,7 @@ class QSTheme(context: Context) : ModPack(context) {
     private val tileStates = WeakHashMap<Any, Int>()
     private var lastTileScope: Any? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val nothingQsThemeHelper = NothingQsThemeHelper(context, this)
 
     override fun updatePrefs(vararg key: String) {
         Xprefs.apply {
@@ -142,6 +143,19 @@ class QSTheme(context: Context) : ModPack(context) {
 
         sliderColorsMap.clear()
         themedSliderColors.clear()
+        nonBrightnessSliderColors.clear()
+
+        nothingQsThemeHelper.updatePrefs(
+            customQsTheme = customQsTheme,
+            activeTileGradient = activeTileGradient,
+            activeBgHex = activeBgColor,
+            activeGradEndHex = activeTileGradientEndColor,
+            activeIconHex = activeIconColor,
+            inactiveBgHex = inactiveBgColor,
+            inactiveIconHex = inactiveIconColor,
+            activeTileCornerOffset = activeTileCornerOffset,
+            inactiveTileCornerOffset = inactiveTileCornerOffset
+        )
 
         if (key.any { it in TILE_THEME_KEYS }) {
             mainHandler.post {
@@ -158,7 +172,14 @@ class QSTheme(context: Context) : ModPack(context) {
 
         hookBrightnessSlider()
         hookTileGradient()
-        hookNothingTiles()
+        nothingQsThemeHelper.install(
+            drawBehindMethodProvider = { drawBehindMethod },
+            toArgbMethodProvider = { toArgbMethod },
+            tileModifierToOriginal = tileModifierToOriginal,
+            nativeCanvasOf = ::nativeCanvasOf,
+            drawSizeOf = ::drawSizeOf,
+            drawProxy = ::drawProxy
+        )
         hookFooterActions()
 
         tileDefaultsClass
@@ -605,203 +626,6 @@ class QSTheme(context: Context) : ModPack(context) {
             }
     }
 
-    private var nothingTileActiveDrawer: Any? = null
-    private var nothingTileInactiveDrawer: Any? = null
-    private var lastNothingTileIsActive = false
-    private val nothingTileActiveModCache = WeakHashMap<Any, Any>()
-    private val nothingTileInactiveModCache = WeakHashMap<Any, Any>()
-    private val nothingTileRect = RectF()
-    private val nothingTilePath = Path()
-    private val activeCushionColors = intArrayOf(0x33FFFFFF, 0x00000000, 0x26000000)
-    private val inactiveCushionColors = intArrayOf(0x1AFFFFFF, 0x00000000, 0x12000000)
-    private val cushionPositions = floatArrayOf(0f, 0.5f, 1f)
-
-    private fun hookNothingTiles() {
-        findClass(
-            "com.nothing.systemui.qs.workspace.workspace.QSTileOuterShellKt",
-            suppressError = true
-        )
-            .hookMethodMatchPattern("QSTileOuterShell-.*")
-            .suppressError()
-            .intercept { chain ->
-                if (!customQsTheme) return@intercept chain.proceed()
-                chain.proceedWithArgs { args ->
-                    val method = chain.executable as Method
-                    val types = method.parameterTypes
-                    val longIndices = types.indices.filter { types[it] == Long::class.javaPrimitiveType }
-                    val modifierIndex = types.indexOfFirst { it.name == COMPOSE_MODIFIER_CLASS }
-                    if (longIndices.size < 2 || modifierIndex == -1) return@proceedWithArgs
-
-                    val rawModifier = args[modifierIndex]
-                    val modifier = rawModifier
-                        ?.takeUnless { ComposeToolkit.isDefaultArg(method, args, modifierIndex) }
-                        ?: ComposeToolkit.emptyModifier
-                        ?: return@proceedWithArgs
-                    val original = tileModifierToOriginal[modifier] ?: modifier
-                    args[modifierIndex] = original
-
-                    val origBgComposeColor = args[longIndices[0]] as? Long ?: return@proceedWithArgs
-                    val origBgArgb = toArgbMethod?.invoke(null, origBgComposeColor) as? Int ?: 0
-                    val origContentComposeColor = args[longIndices[1]] as? Long ?: 0L
-                    val origContentArgb = toArgbMethod?.invoke(null, origContentComposeColor) as? Int ?: 0
-                    val hasOpaqueDarkContent = Color.alpha(origContentArgb) == 0 ||
-                            (Color.alpha(origContentArgb) >= 200 && Color.luminance(origContentArgb) < 0.5f)
-                    val isActive = Color.alpha(origBgArgb) >= 230 &&
-                            Color.luminance(origBgArgb) > 0.65f &&
-                            hasOpaqueDarkContent
-                    lastNothingTileIsActive = isActive
-
-                    val bgInt = (if (isActive) activeBgColor else inactiveBgColor).toColorInt()
-                    val contentInt = (if (isActive) activeIconColor else inactiveIconColor).toColorInt()
-
-                    args[longIndices[1]] = ComposeToolkit.colorOf(contentInt)
-
-                    if (activeTileGradient) {
-                        args[longIndices[0]] = ComposeToolkit.colorOf(0)
-                        val modCache = if (isActive) nothingTileActiveModCache else nothingTileInactiveModCache
-                        val cachedWrapped = modCache[original]
-                        if (cachedWrapped != null) {
-                            args[modifierIndex] = cachedWrapped
-                            ComposeToolkit.clearDefaultBit(method, args, modifierIndex)
-                        } else {
-                            val drawer = if (isActive) {
-                                nothingTileActiveDrawer ?: drawProxy { drawScope ->
-                                    drawNothingTileBackground(drawScope, true)
-                                }?.also { nothingTileActiveDrawer = it }
-                            } else {
-                                nothingTileInactiveDrawer ?: drawProxy { drawScope ->
-                                    drawNothingTileBackground(drawScope, false)
-                                }?.also { nothingTileInactiveDrawer = it }
-                            } ?: return@proceedWithArgs
-
-                            try {
-                                drawBehindMethod?.invoke(null, original, drawer)?.let {
-                                    tileModifierToOriginal[it] = original
-                                    modCache[original] = it
-                                    args[modifierIndex] = it
-                                    ComposeToolkit.clearDefaultBit(method, args, modifierIndex)
-                                }
-                            } catch (_: Throwable) {
-                            }
-                        }
-                    } else {
-                        args[longIndices[0]] = ComposeToolkit.colorOf(bgInt)
-                    }
-                }
-            }
-
-        val tileBodyClass = findClass(
-            "com.nothing.systemui.qs.workspace.workspace.TileBodyKt",
-            suppressError = true
-        )
-
-        tileBodyClass
-            .hookMethodMatchPattern("IconDisc-.*")
-            .suppressError()
-            .intercept { chain ->
-                if (!customQsTheme) return@intercept chain.proceed()
-                chain.proceedWithArgs { args ->
-                    val colorIndex = (chain.executable as Method).parameterTypes
-                        .indexOfFirst { it == Long::class.javaPrimitiveType }
-                    if (colorIndex != -1) {
-                        args[colorIndex] = ComposeToolkit.colorOf(0)
-                    }
-                }
-            }
-
-        tileBodyClass
-            ?.declaredMethods
-            ?.filter { method ->
-                !method.name.startsWith("IconDisc-") &&
-                        !method.name.endsWith("\$default") &&
-                        method.parameterTypes.any { it.name == COMPOSER_CLASS } &&
-                        method.parameterTypes.any { it == Long::class.javaPrimitiveType }
-            }
-            ?.map { it.name }
-            ?.distinct()
-            ?.forEach { methodName ->
-                tileBodyClass
-                    .hookMethod(methodName)
-                    .suppressError()
-                    .intercept { chain ->
-                        if (!customQsTheme || lastNothingTileIsActive) {
-                            return@intercept chain.proceed()
-                        }
-                        chain.proceedWithArgs { args ->
-                            val method = chain.executable as Method
-                            val types = method.parameterTypes
-                            val replacement = ComposeToolkit.colorOf(inactiveIconColor)
-                            for (i in types.indices) {
-                                if (types[i] != Long::class.javaPrimitiveType) continue
-                                if (ComposeToolkit.isDefaultArg(method, args, i)) continue
-                                val raw = args[i] as? Long ?: continue
-                                if (raw == 0L || (raw and 0xFFFFFFFFL) != 0L) continue
-                                val argb = toArgbMethod?.invoke(null, raw) as? Int ?: continue
-                                if (Color.alpha(argb) == 0) continue
-                                val r = Color.red(argb)
-                                val g = Color.green(argb)
-                                val b = Color.blue(argb)
-                                val spread = maxOf(r, g, b) - minOf(r, g, b)
-                                val lum = Color.luminance(argb)
-                                if (spread < 35 && lum in 0.25f..0.85f) {
-                                    args[i] = replacement
-                                }
-                            }
-                        }
-                    }
-            }
-    }
-
-    private fun drawNothingTileBackground(drawScope: Any, isActive: Boolean) {
-        try {
-            val canvas = nativeCanvasOf(drawScope) ?: return
-            val packedSize = drawSizeOf(drawScope) ?: return
-            val width = Float.fromBits((packedSize ushr 32).toInt())
-            val height = Float.fromBits((packedSize and 0xFFFFFFFFL).toInt())
-            if (width <= 0f || height <= 0f) return
-
-            val density = mContext.resources.displayMetrics.density
-            val insetPx = 5.5f * density
-            nothingTileRect.set(insetPx, insetPx, width - insetPx, height - insetPx)
-            if (nothingTileRect.width() <= 0f || nothingTileRect.height() <= 0f) return
-
-            val maxRadius = minOf(nothingTileRect.width(), nothingTileRect.height()) / 2f
-            val offset = if (activeTileCornerOffset != 0f) activeTileCornerOffset else inactiveTileCornerOffset
-            val radiusPx = (maxRadius + offset * density).coerceIn(4f * density, maxRadius)
-            nothingTilePath.reset()
-            nothingTilePath.addRoundRect(nothingTileRect, radiusPx, radiusPx, Path.Direction.CW)
-
-            val isRtl = drawScope.callMethodSilently("getLayoutDirection")?.toString() == "Rtl"
-            if (isActive) {
-                tileGradientPaint.shader = LinearGradient(
-                    if (isRtl) nothingTileRect.right else nothingTileRect.left, nothingTileRect.top,
-                    if (isRtl) nothingTileRect.left else nothingTileRect.right, nothingTileRect.top,
-                    activeBgColor.toColorInt(),
-                    activeTileGradientEndColor.toColorInt(),
-                    Shader.TileMode.CLAMP
-                )
-            } else {
-                tileGradientPaint.shader = null
-                tileGradientPaint.color = inactiveBgColor.toColorInt()
-            }
-            tileGradientPaint.alpha = 255
-            canvas.drawPath(nothingTilePath, tileGradientPaint)
-
-            // Cushion ("подушечка") highlight/shadow shading
-            tileGradientPaint.shader = LinearGradient(
-                nothingTileRect.left, nothingTileRect.top, nothingTileRect.left, nothingTileRect.bottom,
-                if (isActive) activeCushionColors else inactiveCushionColors,
-                cushionPositions,
-                Shader.TileMode.CLAMP
-            )
-            tileGradientPaint.alpha = 255
-            canvas.drawPath(nothingTilePath, tileGradientPaint)
-            tileGradientPaint.shader = null
-        } catch (throwable: Throwable) {
-            log(this@QSTheme, "Nothing tile gradient failed: $throwable")
-        }
-    }
-
     private fun applyTileGradient(method: Method, args: Array<Any?>) {
         val parameterTypes = method.parameterTypes
         val modifierIndex = parameterTypes.indexOfFirst { it.name == COMPOSE_MODIFIER_CLASS }
@@ -864,6 +688,7 @@ class QSTheme(context: Context) : ModPack(context) {
                         val path = outlineToPath(outline) ?: return
                         tileGradientPaint.shader = null
                         tileGradientPaint.color = restingColor
+                        tileGradientPaint.alpha = Color.alpha(restingColor)
                         canvas.drawPath(path, tileGradientPaint)
                     }
                 }
@@ -1008,7 +833,9 @@ class QSTheme(context: Context) : ModPack(context) {
             XposedKey.UNAVAILABLE_QS_TILE_ICON_COLOR,
             XposedKey.UNAVAILABLE_QS_TILE_ICON_BACKGROUND_COLOR,
             XposedKey.UNAVAILABLE_QS_TILE_LABEL_COLOR,
-            XposedKey.UNAVAILABLE_QS_TILE_SECONDARY_LABEL_COLOR
+            XposedKey.UNAVAILABLE_QS_TILE_SECONDARY_LABEL_COLOR,
+            XposedKey.QS_ACTIVE_TILE_CORNER_RADIUS_OFFSET,
+            XposedKey.QS_INACTIVE_TILE_CORNER_RADIUS_OFFSET
         ).map { it.name }.toSet()
         private const val FOOTER_VIEW_MODEL_PREFIX =
             "$SYSTEMUI_PACKAGE.qs.footer.ui.viewmodel.FooterActionsButtonViewModel"

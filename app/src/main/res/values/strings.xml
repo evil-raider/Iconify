@@ -1682,6 +1682,8 @@
     <string name="qs_footer_gradient_title">Gradient Active Button</string>
     <string name="qs_footer_gradient_desc">Blend active footer buttons from the active button background color to the end color</string>
     <string name="qs_footer_gradient_end_color">Gradient End Color</string>
+    <string name="qs_theme_pillow_preset_title">Nothing 7.3.0 Preset (Pillows)</string>
+    <string name="qs_theme_pillow_preset_desc">Apply colors, gradient, and rounded-square cushion tile preset</string>
 
     <!-- Search -->
     <string name="search_settings_hint">Search settings…</string>
