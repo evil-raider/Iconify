@@ -105,6 +105,7 @@ internal object NothingStatusbarHelper {
     }
     private val silhouetteCache = HashMap<Long, GlyphSilhouette>(64)
     private val badgeOriginCache = HashMap<Long, Int>(32)
+    private var syncSiblingsBridge: ((ViewGroup, ViewGroup, Boolean) -> Boolean)? = null
 
     private fun metaOf(view: View): ViewMeta =
         viewMetaMap[view] ?: ViewMeta().also { viewMetaMap[view] = it }
@@ -367,6 +368,7 @@ internal object NothingStatusbarHelper {
         val sysRes = context.resources
         val clockId = sysRes.getIdentifier("clock", "id", context.packageName)
         val systemIconsId = sysRes.getIdentifier("system_icons", "id", SYSTEMUI_PACKAGE)
+        val statusIconsId = sysRes.getIdentifier("statusIcons", "id", SYSTEMUI_PACKAGE)
         val leftMinWidthPx = context.toPx(48)
         val rightMinExtraPx = context.toPx(4)
         val rightClockPadEndPx = context.toPx(2)
@@ -428,13 +430,21 @@ internal object NothingStatusbarHelper {
                                 if (inner is ViewGroup) {
                                     for (j in 0 until inner.childCount) {
                                         val c = inner.getChildAt(j) ?: continue
-                                        setMarginsInPlace(c, inner.layoutDirection, 0, 0)
                                         if (c is Space) {
+                                            setMarginsInPlace(c, inner.layoutDirection, 0, 0)
                                             if (c.visibility != View.GONE) c.visibility = View.GONE
                                             if (c.layoutParams?.width != 0) c.layoutParams?.width = 0
+                                        } else if (c.javaClass.simpleName == "ComposeView") {
+                                            setMarginsInPlace(c, inner.layoutDirection, 0, 0)
+                                            if (c.visibility != View.GONE) c.visibility = View.GONE
                                         }
-                                        if (c.javaClass.simpleName == "ComposeView" && c.visibility != View.GONE) {
-                                            c.visibility = View.GONE
+                                    }
+                                    if (systemIconsId != 0 && inner.id == systemIconsId && statusIconsId != 0) {
+                                        val statusIcons = inner.findViewById<ViewGroup>(statusIconsId)
+                                        if (statusIcons != null) {
+                                            val hasVis = statusIcons.visibility == View.VISIBLE &&
+                                                (statusIcons.measuredWidth > 0 || statusIcons.width > 0)
+                                            syncSiblingsBridge?.invoke(inner, statusIcons, hasVis)
                                         }
                                     }
                                 }
@@ -465,20 +475,39 @@ internal object NothingStatusbarHelper {
         }
 
         findClass("$SYSTEMUI_PACKAGE.statusbar.policy.Clock", suppressError = true)
-            ?.hookMethod("onDensityOrFontScaleChanged", "reloadDimens")
-            ?.suppressError()
-            ?.runAfter { chain, _ ->
-                if (!isDualStatusbarEnabled() && getClockPosition() == 2) {
-                    val clock = chain.thisObject as? View ?: return@runAfter
-                    val parentId = (clock.parent as? View)?.id ?: 0
-                    if (clock.id == clockId &&
-                        (systemIconsId == 0 || parentId == 0 || parentId == systemIconsId) &&
-                        clock.background == null &&
-                        (clock.paddingStart != 0 || clock.paddingEnd != rightClockPadEndPx)
-                    ) {
-                        clock.setPaddingRelative(0, 0, rightClockPadEndPx, 0)
+            ?.apply {
+                hookMethod("onDensityOrFontScaleChanged", "reloadDimens")
+                    .suppressError()
+                    .runAfter { chain, _ ->
+                        if (!isDualStatusbarEnabled() && getClockPosition() == 2) {
+                            val clock = chain.thisObject as? View ?: return@runAfter
+                            val parentId = (clock.parent as? View)?.id ?: 0
+                            if (clock.id == clockId &&
+                                (systemIconsId == 0 || parentId == 0 || parentId == systemIconsId) &&
+                                clock.background == null &&
+                                (clock.paddingStart != 0 || clock.paddingEnd != rightClockPadEndPx)
+                            ) {
+                                clock.setPaddingRelative(0, 0, rightClockPadEndPx, 0)
+                            }
+                        }
                     }
-                }
+
+                hookMethod("updateClock")
+                    .suppressError()
+                    .runAfter { chain, _ ->
+                        if (!isDualStatusbarEnabled() && getClockPosition() == 2) {
+                            val clock = chain.thisObject as? View ?: return@runAfter
+                            val sysIcons = clock.parent as? ViewGroup ?: return@runAfter
+                            if (systemIconsId != 0 && sysIcons.id == systemIconsId && statusIconsId != 0) {
+                                val statusIcons = sysIcons.findViewById<ViewGroup>(statusIconsId) ?: return@runAfter
+                                val hasVis = statusIcons.visibility == View.VISIBLE &&
+                                    (statusIcons.measuredWidth > 0 || statusIcons.width > 0)
+                                if (syncSiblingsBridge?.invoke(sysIcons, statusIcons, hasVis) == true) {
+                                    sysIcons.requestLayout()
+                                }
+                            }
+                        }
+                    }
             }
     }
 
@@ -492,9 +521,9 @@ internal object NothingStatusbarHelper {
         ResourceHookManager
             .hookDimen()
             .forPackageName(SYSTEMUI_PACKAGE)
-            .addResource("status_bar_system_icon_spacing") { 4 }
-            .addResource("status_bar_mobile_icon_spacing") { 4 }
-            .addResource("status_bar_cast_icon_spacing") { 4 }
+            .addResource("status_bar_system_icon_spacing") { 3 }
+            .addResource("status_bar_mobile_icon_spacing") { 3 }
+            .addResource("status_bar_cast_icon_spacing") { 3 }
             .addResource("status_bar_icon_horizontal_margin") { 0 }
             .addResource("status_bar_bindable_icon_padding") { 0 }
             .addResource("status_bar_wifi_signal_spacer_width") { 0 }
@@ -527,12 +556,12 @@ internal object NothingStatusbarHelper {
         val signalSizeDimenId = sysRes.getIdentifier("status_bar_mobile_signal_size", "dimen", SYSTEMUI_PACKAGE)
         val sysIconSizeDimenId = sysRes.getIdentifier("status_bar_system_icon_size", "dimen", SYSTEMUI_PACKAGE)
 
-        val iconGapPx = (density * 4.0f).roundToInt().coerceAtLeast(4)
+        val iconGapPx = (density * 3.0f).roundToInt().coerceAtLeast(3)
         val badgeClearancePx = (density * 2.35f).coerceAtLeast(3f)
         val minBadgeProtrusionPx = context.toPx(2).coerceAtLeast(2)
         val badgeShiftUpPx = -context.toPx(3).toFloat()
         val defaultBatterySideMarginPx = context.toPx(2)
-        val minClockGapPx = (density * 5.4f).roundToInt().coerceAtLeast(iconGapPx + 3)
+        val minClockGapPx = (density * 4.35f).roundToInt().coerceAtLeast(iconGapPx + 3)
         val rightClockPadEndPx = context.toPx(2)
 
         val dotExtraDownPx = context.toPx(2)
@@ -1367,7 +1396,8 @@ internal object NothingStatusbarHelper {
                         0
                     }
                     val desiredClockGap = if (hasPrevVisibleItem) {
-                        max(minClockGapPx, internalSpacePx + context.toPx(1).coerceAtLeast(2)) + prevUserRightDelta
+                        val spaceFloor = internalSpacePx + (density * 0.65f).roundToInt().coerceAtLeast(1)
+                        max(minClockGapPx, spaceFloor) + prevUserRightDelta
                     } else {
                         0
                     }
@@ -1400,6 +1430,7 @@ internal object NothingStatusbarHelper {
             }
             return anyChanged
         }
+        syncSiblingsBridge = ::syncSystemIconsSiblings
 
         // Zero-allocation fast hash check: only builds StringBuilder & logs when geometry actually changed!
         fun emitDiagnosticsIfChanged(container: ViewGroup, showHideCtrl: Any?) {
