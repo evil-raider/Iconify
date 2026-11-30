@@ -521,9 +521,9 @@ internal object NothingStatusbarHelper {
         ResourceHookManager
             .hookDimen()
             .forPackageName(SYSTEMUI_PACKAGE)
-            .addResource("status_bar_system_icon_spacing") { 3 }
-            .addResource("status_bar_mobile_icon_spacing") { 3 }
-            .addResource("status_bar_cast_icon_spacing") { 3 }
+            .addResource("status_bar_system_icon_spacing") { 4 }
+            .addResource("status_bar_mobile_icon_spacing") { 4 }
+            .addResource("status_bar_cast_icon_spacing") { 4 }
             .addResource("status_bar_icon_horizontal_margin") { 0 }
             .addResource("status_bar_bindable_icon_padding") { 0 }
             .addResource("status_bar_wifi_signal_spacer_width") { 0 }
@@ -556,12 +556,12 @@ internal object NothingStatusbarHelper {
         val signalSizeDimenId = sysRes.getIdentifier("status_bar_mobile_signal_size", "dimen", SYSTEMUI_PACKAGE)
         val sysIconSizeDimenId = sysRes.getIdentifier("status_bar_system_icon_size", "dimen", SYSTEMUI_PACKAGE)
 
-        val iconGapPx = (density * 3.0f).roundToInt().coerceAtLeast(3)
+        val iconGapPx = (density * 4.0f).roundToInt().coerceAtLeast(4)
         val badgeClearancePx = (density * 2.35f).coerceAtLeast(3f)
         val minBadgeProtrusionPx = context.toPx(2).coerceAtLeast(2)
         val badgeShiftUpPx = -context.toPx(3).toFloat()
         val defaultBatterySideMarginPx = context.toPx(2)
-        val minClockGapPx = (density * 4.35f).roundToInt().coerceAtLeast(iconGapPx + 3)
+        val minClockGapPx = (density * 4.65f).roundToInt().coerceAtLeast(iconGapPx + 2)
         val rightClockPadEndPx = context.toPx(2)
 
         val dotExtraDownPx = context.toPx(2)
