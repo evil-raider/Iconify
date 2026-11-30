@@ -8,7 +8,9 @@ import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.LayerDrawable
 import android.view.View
@@ -53,7 +55,7 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
     private var coloredNotificationAlternativeColor = false
     private var titleResId = 0
     private var subTextResId = 0
-    private var schemeStyle: Any = "TONAL_SPOT"
+    private var schemeStyle: Any = 6
 
     override fun updatePrefs(vararg key: String) {
         Xprefs.apply {
@@ -84,16 +86,18 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
         )
 
         try {
-            val styles: Array<out Any> = monetStyleClass?.getEnumConstants()!!
-            for (style in styles) {
-                if (style.toString().contains("CONTENT")) {
-                    schemeStyle = style
-                    break
+            val styles: Array<out Any>? = monetStyleClass?.getEnumConstants()
+            if (styles != null) {
+                for (style in styles) {
+                    if (style.toString().contains("CONTENT")) {
+                        schemeStyle = style
+                        break
+                    }
                 }
             }
         } catch (_: Throwable) {
-            // A16B1 doesn't have the enum constants, but CONTENT exists
-            schemeStyle = "CONTENT"
+            // Android 16+ uses integer style constants where 6 = CONTENT
+            schemeStyle = 6
         }
 
         fun Notification.initializeColors(
@@ -125,11 +129,11 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
 
             builder.callMethod("makeNotificationGroupHeader")
 
-            val wallpaperColors: WallpaperColors?
-            var primaryColor: Int?
+            var wallpaperColors: WallpaperColors? = null
+            var primaryColor: Int
 
             if (!coloredNotificationAlternativeColor) {
-                // Use WallpaperColors to get the primary color
+                // Default: use WallpaperColors dominant/secondary color from the app icon
                 wallpaperColors = WallpaperColors.fromDrawable(notifyIcon)
                 primaryColor = wallpaperColors.primaryColor.toArgb()
 
@@ -139,16 +143,28 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
                     }
                 }
             } else {
-                // Use Monet Score and Quantizer to get the primary color
+                // Alternative: extract color via Monet QuantizerCelebi + Score
                 val bitmap = notifyIcon.drawableToBitmap()
                 val width = bitmap.width
                 val height = bitmap.height
                 val pixels = IntArray(width * height)
                 bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-                primaryColor = Score.score(QuantizerCelebi.quantize(pixels, 25)).firstOrNull()
-                    ?: fallbackColor
-                wallpaperColors = WallpaperColors.fromDrawable(primaryColor.toDrawable())
+                val quantized = QuantizerCelebi.quantize(pixels, 25)
+                val scored = Score.score(quantized).firstOrNull()
+                primaryColor = if (
+                    scored == null ||
+                    (scored == SCORE_GOOGLE_BLUE && !hasBlueHue(quantized))
+                ) {
+                    fallbackColor
+                } else {
+                    scored
+                }
             }
+
+            fun resolveWallpaperColors(): WallpaperColors =
+                wallpaperColors ?: WallpaperColors.fromDrawable(primaryColor.toDrawable()).also {
+                    wallpaperColors = it
+                }
 
             val darkTheme = packageContext.resources.configuration.isNightModeActive
             val colorScheme = runCatching {
@@ -160,35 +176,35 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
             }.getOrElse {
                 runCatching {
                     colorSchemeClass.createInstance(
-                        wallpaperColors,
+                        primaryColor,
                         darkTheme,
-                        schemeStyle
+                        6 // CONTENT style is 6 on Android 16+
                     )
                 }.getOrElse {
                     runCatching {
                         colorSchemeClass.createInstance(
-                            wallpaperColors,
+                            resolveWallpaperColors(),
                             darkTheme,
-                            6 // CONTENT style is converted to 6 in A16B1
+                            schemeStyle
                         )
                     }.getOrElse {
                         runCatching {
                             colorSchemeClass.createInstance(
-                                primaryColor,
+                                resolveWallpaperColors(),
                                 darkTheme,
-                                6 // CONTENT style is converted to 6 in A16B1
+                                6
                             )
                         }.getOrElse {
                             runCatching {
                                 // Android 13
                                 colorSchemeClass.createInstance(
-                                    wallpaperColors,
+                                    resolveWallpaperColors(),
                                     schemeStyle
                                 )
                             }.getOrElse {
                                 // Android 13
                                 colorSchemeClass.createInstance(
-                                    wallpaperColors,
+                                    resolveWallpaperColors(),
                                     6
                                 )
                             }
@@ -274,25 +290,32 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
                 )
             }
 
-            listOf(
-                "newPublicView",
-                "newContentView",
-                "newExpandedView",
-                "newHeadsUpView"
-            ).forEach { contentType ->
-                val baseContent = inflationProgress.getFieldSilently(contentType) as? RemoteViews
+            val primaryText = getExtraFieldSilently("mPrimaryTextColor") as? Int ?: return
+            val secondaryText = getExtraFieldSilently("mSecondaryTextColor") as? Int ?: return
+            if (titleResId == 0) return
 
-                if (baseContent != null && titleResId != 0 &&
-                    getExtraFieldSilently("mPrimaryTextColor") != null
-                ) {
-                    baseContent.setTextColor(
-                        titleResId,
-                        getExtraField("mPrimaryTextColor") as Int
-                    )
-                    baseContent.setTextColor(
-                        subTextResId,
-                        getExtraField("mSecondaryTextColor") as Int
-                    )
+            val newRemoteViews = inflationProgress.getFieldSilently("remoteViews")
+
+            fun applyToRemoteViews(baseContent: RemoteViews?) {
+                if (baseContent == null) return
+                baseContent.setTextColor(titleResId, primaryText)
+                if (subTextResId != 0) {
+                    baseContent.setTextColor(subTextResId, secondaryText)
+                }
+            }
+
+            if (newRemoteViews != null) {
+                listOf("contracted", "expanded", "headsUp", "public").forEach { field ->
+                    applyToRemoteViews(newRemoteViews.getFieldSilently(field) as? RemoteViews)
+                }
+            } else {
+                listOf(
+                    "newPublicView",
+                    "newContentView",
+                    "newExpandedView",
+                    "newHeadsUpView"
+                ).forEach { contentType ->
+                    applyToRemoteViews(inflationProgress.getFieldSilently(contentType) as? RemoteViews)
                 }
             }
         }
@@ -566,19 +589,57 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
         }
     }
 
-    private fun Drawable.drawableToBitmap(): Bitmap {
-        return if (this is BitmapDrawable && bitmap != null) {
-            bitmap
-        } else {
-            val bitmap = createBitmap(
-                intrinsicWidth.coerceAtLeast(1),
-                intrinsicHeight.coerceAtLeast(1)
-            )
-            val canvas = Canvas(bitmap)
-            setBounds(0, 0, canvas.width, canvas.height)
-            draw(canvas)
-            bitmap
+    private fun hasBlueHue(quantized: Map<Int, Int>): Boolean {
+        val hsv = FloatArray(3)
+        for (argb in quantized.keys) {
+            if (Color.alpha(argb) < 32) continue
+            Color.colorToHSV(argb, hsv)
+            if (hsv[1] >= 0.15f && hsv[2] >= 0.12f && hsv[0] in 195f..255f) {
+                return true
+            }
         }
+        return false
+    }
+
+    private fun Drawable.drawableToBitmap(): Bitmap {
+        if (this is ColorDrawable) {
+            return createBitmap(1, 1).apply { setPixel(0, 0, color) }
+        }
+        if (this is BitmapDrawable && bitmap != null) {
+            val src = bitmap
+            val soft = if (src.config == Bitmap.Config.HARDWARE) {
+                src.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                src
+            }
+            if (soft != null) {
+                if (soft.width <= MAX_QUANTIZE_SIZE && soft.height <= MAX_QUANTIZE_SIZE) {
+                    return soft
+                }
+                val scale = MAX_QUANTIZE_SIZE.toFloat() / maxOf(soft.width, soft.height)
+                val targetW = (soft.width * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (soft.height * scale).roundToInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(soft, targetW, targetH, true)
+                if (soft !== src && scaled !== soft) soft.recycle()
+                return scaled
+            }
+        }
+        val rawW = intrinsicWidth.coerceAtLeast(1)
+        val rawH = intrinsicHeight.coerceAtLeast(1)
+        val scale = if (rawW > MAX_QUANTIZE_SIZE || rawH > MAX_QUANTIZE_SIZE) {
+            MAX_QUANTIZE_SIZE.toFloat() / maxOf(rawW, rawH)
+        } else {
+            1f
+        }
+        val targetW = (rawW * scale).roundToInt().coerceAtLeast(1)
+        val targetH = (rawH * scale).roundToInt().coerceAtLeast(1)
+        val outBitmap = createBitmap(targetW, targetH)
+        val canvas = Canvas(outBitmap)
+        val savedBounds = Rect(bounds)
+        setBounds(0, 0, targetW, targetH)
+        draw(canvas)
+        bounds = savedBounds
+        return outBitmap
     }
 
     private fun Int.withSemiTransparency(isSemiTransparent: Boolean = true): Int {
@@ -591,5 +652,10 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
     private fun Int.hasTransparency(): Boolean {
         val alpha = this ushr 24
         return alpha < 255
+    }
+
+    private companion object {
+        const val MAX_QUANTIZE_SIZE = 72
+        const val SCORE_GOOGLE_BLUE = -12417548
     }
 }

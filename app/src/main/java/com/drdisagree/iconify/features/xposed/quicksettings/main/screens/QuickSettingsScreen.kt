@@ -318,6 +318,7 @@ fun QuickSettingsScreen(
             XposedKey.CUSTOM_QS_MARGINS.name,
             XposedKey.COLORED_NOTIFICATION_ICON.name,
             XposedKey.COLORED_NOTIFICATION_VIEW.name,
+            XposedKey.COLORED_NOTIFICATION_VIEW_ALTERNATIVE.name,
             XposedKey.NOTIFICATION_HEADS_UP_BLUR.name,
             XposedKey.NOTIFICATION_HEADS_UP_LIQUID_GLASS.name,
             XposedKey.COMPACT_MEDIA_PLAYER.name,
