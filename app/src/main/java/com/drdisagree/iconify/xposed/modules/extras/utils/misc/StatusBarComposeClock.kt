@@ -60,7 +60,6 @@ object StatusBarComposeClock {
                 val id = view.resources.getIdentifier("clock", "id", SYSTEMUI_PACKAGE)
                 view.findViewById<View>(id)?.let { clock ->
                     clockRef = WeakReference(clock)
-                    guardClockState(clock)
                 }
             }
 
@@ -68,11 +67,14 @@ object StatusBarComposeClock {
             .hookMethodMatchPattern(CLOCK_METHOD_PATTERN)
             .suppressError()
             .intercept { chain ->
-                if (!isNeeded || clockRef?.get() == null) return@intercept chain.proceed()
+                val clock = clockRef?.get()
+                if (!isNeeded || clock == null) return@intercept chain.proceed()
 
                 val method = chain.executable as Method
                 if (!method.isClockComposable()) return@intercept chain.proceed()
                 if (!isCalledFromStatusBar()) return@intercept chain.proceed()
+
+                guardClockState(clock)
 
                 if (isClockRight) return@intercept null
 
@@ -113,7 +115,7 @@ object StatusBarComposeClock {
         Thread.currentThread().stackTrace.any { it.className.startsWith(STATUS_BAR_CLOCK_CALLER) }
 
     @SuppressLint("DiscouragedApi")
-    private fun createHost(context: Context, isRight: Boolean = false): View = FrameLayout(context).apply {
+    private fun createHost(context: Context): View = FrameLayout(context).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -130,21 +132,8 @@ object StatusBarComposeClock {
                     if (hostRef?.get() !== host || !host.isAttachedToWindow) return@post
                     val clock = clockRef?.get() ?: return@post
 
-                    if (!isClockMoved || (isRight && isClockRight)) {
+                    if (!isClockMoved) {
                         host.reAddView(clock)
-                        if (isRight) {
-                            val startPadding = runCatching {
-                                context.resources.getDimensionPixelSize(
-                                    context.resources.getIdentifier(
-                                        "status_bar_left_clock_end_padding",
-                                        "dimen",
-                                        SYSTEMUI_PACKAGE
-                                    )
-                                )
-                            }.getOrDefault(0)
-                            clock.setPaddingRelative(startPadding, 0, 0, 0)
-                            (clock.layoutParams as? ViewGroup.MarginLayoutParams)?.setMargins(0, 0, 0, 0)
-                        }
                     }
                     clock.visibility = View.VISIBLE
                     clock.alpha = 1f
@@ -160,19 +149,9 @@ object StatusBarComposeClock {
 
     private const val CLOCK_KT_CLASS = "$SYSTEMUI_PACKAGE.clock.ui.composable.ClockKt"
     private const val CLOCK_METHOD_PATTERN = "Clock(-.+)?"
-    private const val UNIFIED_BATTERY_KT_CLASS =
-        "$SYSTEMUI_PACKAGE.statusbar.pipeline.battery.ui.composable.UnifiedBatteryKt"
-    private const val UNIFIED_BATTERY_PATTERN = "UnifiedBattery(-.*)?"
-    private const val BATTERY_WITH_ESTIMATE_KT_CLASS =
-        "$SYSTEMUI_PACKAGE.statusbar.pipeline.battery.ui.composable.BatteryWithEstimateKt"
-    private const val BATTERY_WITH_ESTIMATE_PATTERN = "BatteryWithEstimate(-.*)?"
-    private const val NT_UNIFIED_BATTERY_KT_CLASS =
-        "$SYSTEMUI_PACKAGE.statusbar.pipeline.battery.ui.composable.NtUnifiedBatteryKt"
-    private const val NT_UNIFIED_BATTERY_PATTERN = "NtUnifiedBattery(-.*)?"
     private const val CLOCK_VIEW_MODEL_SUFFIX = ".ClockViewModel"
     private const val STATUS_BAR_CLOCK_CALLER =
         "$SYSTEMUI_PACKAGE.statusbar.pipeline.shared.ui.composable.StatusBarRootKt"
     private const val GROUP_KEY = 0x1C0B1C30
-    private const val RIGHT_GROUP_KEY = 0x1C0B1C31
     private const val GUARD_FIELD = "iconifyComposeClockGuard"
 }

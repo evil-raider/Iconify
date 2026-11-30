@@ -19,9 +19,11 @@ import com.drdisagree.iconify.xposed.core.reflect.callMethodSilently
 import com.drdisagree.iconify.xposed.core.reflect.findClass
 import com.drdisagree.iconify.xposed.core.reflect.getFieldSilently
 import com.drdisagree.iconify.xposed.core.reflect.setFieldSilently
+import com.drdisagree.iconify.xposed.modules.extras.callbacks.ConfigurationCallback
 import com.drdisagree.iconify.xposed.utils.XPrefs.Xprefs
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 
 @SuppressLint("DiscouragedApi")
 class ComposeSignalIcon(context: Context) : ModPack(context) {
@@ -33,26 +35,44 @@ class ComposeSignalIcon(context: Context) : ModPack(context) {
         val sizeDp: Pair<Float, Float>?
     )
 
+    @Volatile
     private var useDrawableSignalIcon = false
     private var sizeMethod: Method? = null
     private var modifierCompanion: Any? = null
     @Volatile
     private var hookFailed = false
-    @Volatile
-    private var loggedXmlOnce = false
-    @Volatile
-    private var loggedComposeOnce = false
     private var toArgbMethod: Method? = null
-    private val constantStateCache = mutableMapOf<Int, Drawable.ConstantState>()
+    private val constantStateCache = ConcurrentHashMap<Int, Drawable.ConstantState>()
+    private val xmlResIdCache = ConcurrentHashMap<Int, Int>()
+    private val xmlDrawableCache = ConcurrentHashMap<Int, Drawable>()
+    private val stackedResIdCache = ConcurrentHashMap<Int, Int>()
     private val pendingSignal = ThreadLocal<PendingSignal?>()
+
+    private fun clearDrawableCaches() {
+        constantStateCache.clear()
+        xmlResIdCache.clear()
+        xmlDrawableCache.clear()
+        stackedResIdCache.clear()
+    }
 
     override fun updatePrefs(vararg key: String) {
         Xprefs.apply {
             useDrawableSignalIcon = getBoolean(XposedKey.STATUSBAR_DRAWABLE_SIGNAL_ICON)
         }
+        clearDrawableCaches()
     }
 
     override fun handleLoadPackage(packageParam: PackageParam) {
+        runCatching {
+            ConfigurationCallback.getInstance().registerConfigListener(
+                object : ConfigurationCallback.ConfigurationListener {
+                    override fun onThemeChanged() = clearDrawableCaches()
+                    override fun onDensityOrFontScaleChanged() = clearDrawableCaches()
+                    override fun onUiModeChanged() = clearDrawableCaches()
+                }
+            )
+        }
+
         val mobileIconClass = findClass(MOBILE_ICON_CLASS, suppressError = true)
         val stackedMobileIconClass = findClass(STACKED_MOBILE_ICON_CLASS, suppressError = true)
         if (mobileIconClass == null && stackedMobileIconClass == null) return
@@ -155,8 +175,6 @@ class ComposeSignalIcon(context: Context) : ModPack(context) {
     }
 
     private fun hookXmlSignalDrawable() {
-        val xmlResIdCache = HashMap<Int, Int>(16)
-        val xmlDrawableCache = HashMap<Int, Drawable>(16)
         val paintFieldCache = HashMap<Class<*>, java.lang.reflect.Field?>(4)
 
         fun getPaintColorFast(drawable: Drawable): Int {
@@ -190,52 +208,55 @@ class ComposeSignalIcon(context: Context) : ModPack(context) {
                 ?.intercept { chain ->
                     if (!useDrawableSignalIcon) return@intercept chain.proceed()
 
-                    val self = chain.thisObject as? Drawable
-                        ?: return@intercept chain.proceed()
-                    val canvas = chain.args[0] as? Canvas ?: return@intercept chain.proceed()
-                    val packed = self.level
-                    val level = packed and 0xFF
-                    val numLevels = (packed ushr 8) and 0xFF
-                    val rawBars = (numLevels - 1).takeIf { it in 3..5 }
-                        ?: return@intercept chain.proceed()
-                    val bars = if (rawBars == 3) 4 else rawBars
-                    val mappedLevel = if (rawBars == 3) {
-                        when (level.coerceIn(0, 3)) {
-                            0 -> 0
-                            1 -> 1
-                            2 -> 3
-                            else -> 4
-                        }
-                    } else {
-                        level.coerceIn(0, bars)
-                    }
-
-                    val showExclamation = ((packed ushr 16) and 0xFF) != 0
-                    val key = (mappedLevel shl 4) or (bars shl 1) or (if (showExclamation) 1 else 0)
-
-                    val drawable = xmlDrawableCache[key] ?: run {
-                        val id = xmlResIdCache.getOrPut(key) {
-                            val name = buildString {
-                                append("ic_mobile_").append(mappedLevel).append('_').append(bars).append("_bar")
-                                if (showExclamation) append("_error")
+                    val handled = runCatching {
+                        val self = chain.thisObject as? Drawable ?: return@runCatching false
+                        val canvas = chain.args[0] as? Canvas ?: return@runCatching false
+                        val packed = self.level
+                        val level = packed and 0xFF
+                        val numLevels = (packed ushr 8) and 0xFF
+                        val rawBars = (numLevels - 1).takeIf { it in 3..5 } ?: return@runCatching false
+                        val bars = if (rawBars == 3) 4 else rawBars
+                        val mappedLevel = if (rawBars == 3) {
+                            when (level.coerceIn(0, 3)) {
+                                0 -> 0
+                                1 -> 1
+                                2 -> 3
+                                else -> 4
                             }
-                            mContext.resources.getIdentifier(name, "drawable", SYSTEMUI_PACKAGE)
+                        } else {
+                            level.coerceIn(0, bars)
                         }
-                        if (id == 0) return@intercept chain.proceed()
-                        val cs = constantStateCache.getOrPut(id) {
-                            mContext.resources.getDrawable(id, mContext.theme).constantState
-                                ?: return@intercept chain.proceed()
-                        }
-                        cs.newDrawable(mContext.resources, mContext.theme).mutate().also {
-                            xmlDrawableCache[key] = it
-                        }
-                    }
 
-                    val color = getPaintColorFast(self)
-                    drawable.setTint(color)
-                    drawable.bounds = self.bounds
-                    drawable.draw(canvas)
-                    null
+                        val state = (packed ushr 16) and 0xFF
+                        val showExclamation = state == STATE_CUT
+                        val key = (mappedLevel shl 4) or (bars shl 1) or (if (showExclamation) 1 else 0)
+
+                        val drawable = xmlDrawableCache[key] ?: run {
+                            val id = xmlResIdCache.getOrPut(key) {
+                                val name = buildString {
+                                    append("ic_mobile_").append(mappedLevel).append('_').append(bars).append("_bar")
+                                    if (showExclamation) append("_error")
+                                }
+                                mContext.resources.getIdentifier(name, "drawable", SYSTEMUI_PACKAGE)
+                            }
+                            if (id == 0) return@runCatching false
+                            val cs = constantStateCache.getOrPut(id) {
+                                mContext.resources.getDrawable(id, mContext.theme).constantState
+                                    ?: return@runCatching false
+                            }
+                            cs.newDrawable(mContext.resources, mContext.theme).mutate().also {
+                                xmlDrawableCache[key] = it
+                            }
+                        }
+
+                        val color = getPaintColorFast(self)
+                        drawable.setTint(color)
+                        drawable.bounds = self.bounds
+                        drawable.draw(canvas)
+                        true
+                    }.getOrDefault(false)
+
+                    if (handled) null else chain.proceed()
                 }
         }
 
@@ -249,34 +270,32 @@ class ComposeSignalIcon(context: Context) : ModPack(context) {
             .forEach { method ->
                 method.runAfter { _, result ->
                     if (!useDrawableSignalIcon || result == null) return@runAfter
-                    val resId = result.callMethodSilently("getResId") as? Int ?: return@runAfter
-                    val entryName = runCatching { mContext.resources.getResourceEntryName(resId) }
-                        .getOrNull() ?: return@runAfter
-
-                    if (!loggedXmlOnce) {
-                        loggedXmlOnce = true
-                        log(this@ComposeSignalIcon, "Nothing CustomMobileGroupIcon res: $entryName ($resId)")
-                    }
-
-                    val levelMatch = Regex("(\\d+)(?:_(?:4|5)_bar)?(?:_error)?$").find(entryName)
-                        ?: Regex("_(\\d+)_").find(entryName)
-                        ?: return@runAfter
-                    val level = levelMatch.groupValues[1].toIntOrNull() ?: return@runAfter
-                    val isError = entryName.contains("error") || entryName.contains("no_internet")
-                    val mappedLevel = when (level.coerceIn(0, 4)) {
-                        0 -> 0
-                        1 -> 1
-                        2 -> 3
-                        3 -> 4
-                        else -> 4
-                    }
-                    val targetName = buildString {
-                        append("ic_mobile_").append(mappedLevel).append("_4_bar")
-                        if (isError) append("_error")
-                    }
-                    val targetId = mContext.resources.getIdentifier(targetName, "drawable", SYSTEMUI_PACKAGE)
-                    if (targetId != 0) {
-                        result.setFieldSilently("res", targetId)
+                    runCatching {
+                        val resId = result.callMethodSilently("getResId") as? Int ?: return@runCatching
+                        val targetId = stackedResIdCache.getOrPut(resId) {
+                            val entryName = runCatching { mContext.resources.getResourceEntryName(resId) }
+                                .getOrNull() ?: return@getOrPut 0
+                            val levelMatch = MOBILE_LEVEL_TAIL_REGEX.find(entryName)
+                                ?: MOBILE_LEVEL_MID_REGEX.find(entryName)
+                                ?: return@getOrPut 0
+                            val level = levelMatch.groupValues[1].toIntOrNull() ?: return@getOrPut 0
+                            val isError = entryName.contains("error") || entryName.contains("no_internet")
+                            val mappedLevel = when (level.coerceIn(0, 4)) {
+                                0 -> 0
+                                1 -> 1
+                                2 -> 3
+                                3 -> 4
+                                else -> 4
+                            }
+                            val targetName = buildString {
+                                append("ic_mobile_").append(mappedLevel).append("_4_bar")
+                                if (isError) append("_error")
+                            }
+                            mContext.resources.getIdentifier(targetName, "drawable", SYSTEMUI_PACKAGE)
+                        }
+                        if (targetId != 0) {
+                            result.setFieldSilently("res", targetId)
+                        }
                     }
                 }
             }
@@ -312,15 +331,6 @@ class ComposeSignalIcon(context: Context) : ModPack(context) {
 
             val signalModels = models(chain.args, parameterTypes) ?: return
             if (signalModels.isEmpty()) return
-
-            if (!loggedComposeOnce) {
-                loggedComposeOnce = true
-                val first = signalModels.firstOrNull()
-                log(
-                    this@ComposeSignalIcon,
-                    "Compose Signal entry: owner=$ownerClass enabled=$useDrawableSignalIcon model=${first?.javaClass?.name} levels=${first?.callMethodSilently("getNumberOfLevels")} level=${first?.callMethodSilently("getLevel")}"
-                )
-            }
 
             val drawables = signalModels.map { model ->
                 model?.let { signalDrawableFor(it) } ?: return
@@ -507,5 +517,8 @@ class ComposeSignalIcon(context: Context) : ModPack(context) {
         private const val CELLULAR_MODEL_SUFFIX = "SignalIconModel\$CellularTypeIconModel"
         private const val CELLULAR_CLASS_SUFFIX = "\$CellularTypeIconModel\$Cellular"
         private const val DUAL_SIM_SUFFIX = ".mobile.ui.model.DualSim"
+        private const val STATE_CUT = 2
+        private val MOBILE_LEVEL_TAIL_REGEX = Regex("(\\d+)(?:_(?:4|5)_bar)?(?:_error)?$")
+        private val MOBILE_LEVEL_MID_REGEX = Regex("_(\\d+)_")
     }
 }

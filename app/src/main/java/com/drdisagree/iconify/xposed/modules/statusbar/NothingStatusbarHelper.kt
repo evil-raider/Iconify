@@ -87,6 +87,7 @@ internal object NothingStatusbarHelper {
         var badgeRawW: Int = 0
         var diagHash: Int = 0
         var diagLastMs: Long = 0L
+        var statusIconsRef: ViewGroup? = null
     }
 
     private val viewMetaMap = WeakHashMap<View, ViewMeta>(64)
@@ -209,42 +210,48 @@ internal object NothingStatusbarHelper {
             drawable is BatteryDrawable
 
         val drawnOk = runCatching {
-            probeCanvas.save()
-            probeCanvas.clipRect(0, 0, w, h)
-            probeCanvas.drawColor(0, PorterDuff.Mode.CLEAR)
-            var rendered = false
+            val saveCount = probeCanvas.save()
+            try {
+                probeCanvas.clipRect(0, 0, w, h)
+                probeCanvas.drawColor(0, PorterDuff.Mode.CLEAR)
+                var rendered = false
 
-            if (preferLiveDraw && isLiveBounded) {
-                val b = drawable.bounds
-                probeCanvas.scale(w / b.width().toFloat(), h / b.height().toFloat())
-                probeCanvas.translate(-b.left.toFloat(), -b.top.toFloat())
-                drawable.draw(probeCanvas)
-                rendered = true
-            } else if (cs != null) {
-                val clone = cs.newDrawable(res).mutate()
-                clone.level = drawable.level
-                clone.setBounds(0, 0, w, h)
-                clone.draw(probeCanvas)
-                rendered = true
-            } else if (drawable is DrawableWrapper) {
-                val innerCs = drawable.drawable?.constantState
-                if (innerCs != null) {
-                    val clone = innerCs.newDrawable(res).mutate()
-                    clone.level = drawable.drawable?.level ?: drawable.level
+                if (preferLiveDraw && isLiveBounded) {
+                    val b = drawable.bounds
+                    probeCanvas.scale(w / b.width().toFloat(), h / b.height().toFloat())
+                    probeCanvas.translate(-b.left.toFloat(), -b.top.toFloat())
+                    drawable.draw(probeCanvas)
+                    rendered = true
+                } else if (cs != null) {
+                    val clone = cs.newDrawable(res).mutate()
+                    if (drawable.isStateful) clone.state = drawable.state
+                    clone.level = drawable.level
                     clone.setBounds(0, 0, w, h)
                     clone.draw(probeCanvas)
                     rendered = true
+                } else if (drawable is DrawableWrapper) {
+                    val inner = drawable.drawable
+                    val innerCs = inner?.constantState
+                    if (innerCs != null) {
+                        val clone = innerCs.newDrawable(res).mutate()
+                        if (inner.isStateful) clone.state = inner.state
+                        clone.level = inner.level
+                        clone.setBounds(0, 0, w, h)
+                        clone.draw(probeCanvas)
+                        rendered = true
+                    }
+                } else if (isLiveBounded) {
+                    val b = drawable.bounds
+                    probeCanvas.scale(w / b.width().toFloat(), h / b.height().toFloat())
+                    probeCanvas.translate(-b.left.toFloat(), -b.top.toFloat())
+                    drawable.draw(probeCanvas)
+                    rendered = true
                 }
-            } else if (isLiveBounded) {
-                val b = drawable.bounds
-                probeCanvas.scale(w / b.width().toFloat(), h / b.height().toFloat())
-                probeCanvas.translate(-b.left.toFloat(), -b.top.toFloat())
-                drawable.draw(probeCanvas)
-                rendered = true
-            }
 
-            probeCanvas.restore()
-            rendered
+                rendered
+            } finally {
+                probeCanvas.restoreToCount(saveCount)
+            }
         }.getOrDefault(false)
 
         if (!drawnOk) return null
@@ -409,67 +416,74 @@ internal object NothingStatusbarHelper {
                 .suppressError()
                 .runAfter { chain, _ ->
                     if (!isDualStatusbarEnabled() && getClockPosition() == 2) {
-                        val ext = chain.thisObject as? ViewGroup ?: return@runAfter
-                        val rightView = mRightField?.get(ext) as? View ?: return@runAfter
-                        val leftView = mLeftField?.get(ext) as? View
-                        val spaceView = mSpaceField?.get(ext) as? View
-                        val totalW = ext.measuredWidth - ext.paddingLeft - ext.paddingRight
-                        val contentH = ext.measuredHeight - ext.paddingTop - ext.paddingBottom
-                        if (totalW <= 0 || contentH <= 0) return@runAfter
+                        runCatching {
+                            val ext = chain.thisObject as? ViewGroup ?: return@runCatching
+                            val rightView = mRightField?.get(ext) as? View ?: return@runCatching
+                            val leftView = mLeftField?.get(ext) as? View
+                            val spaceView = mSpaceField?.get(ext) as? View
+                            val totalW = ext.measuredWidth - ext.paddingLeft - ext.paddingRight
+                            val contentH = ext.measuredHeight - ext.paddingTop - ext.paddingBottom
+                            if (totalW <= 0 || contentH <= 0) return@runCatching
 
-                        val spaceW = if (spaceView != null && spaceView.visibility != View.GONE) {
-                            spaceView.measuredWidth
-                        } else {
-                            0
-                        }
-                        if (rightView is ViewGroup) {
-                            setMarginsInPlace(rightView, ext.layoutDirection, 0, 0)
-                            for (i in 0 until rightView.childCount) {
-                                val inner = rightView.getChildAt(i) ?: continue
-                                setMarginsInPlace(inner, rightView.layoutDirection, 0, 0)
-                                if (inner is ViewGroup) {
-                                    for (j in 0 until inner.childCount) {
-                                        val c = inner.getChildAt(j) ?: continue
-                                        if (c is Space) {
-                                            setMarginsInPlace(c, inner.layoutDirection, 0, 0)
-                                            if (c.visibility != View.GONE) c.visibility = View.GONE
-                                            if (c.layoutParams?.width != 0) c.layoutParams?.width = 0
-                                        } else if (c.javaClass.simpleName == "ComposeView") {
-                                            setMarginsInPlace(c, inner.layoutDirection, 0, 0)
-                                            if (c.visibility != View.GONE) c.visibility = View.GONE
+                            val spaceW = if (spaceView != null && spaceView.visibility != View.GONE) {
+                                spaceView.measuredWidth
+                            } else {
+                                0
+                            }
+                            if (rightView is ViewGroup) {
+                                setMarginsInPlace(rightView, ext.layoutDirection, 0, 0)
+                                for (i in 0 until rightView.childCount) {
+                                    val inner = rightView.getChildAt(i) ?: continue
+                                    setMarginsInPlace(inner, rightView.layoutDirection, 0, 0)
+                                    if (inner is ViewGroup) {
+                                        for (j in 0 until inner.childCount) {
+                                            val c = inner.getChildAt(j) ?: continue
+                                            if (c is Space) {
+                                                setMarginsInPlace(c, inner.layoutDirection, 0, 0)
+                                                if (c.visibility != View.GONE) c.visibility = View.GONE
+                                                if (c.layoutParams?.width != 0) c.layoutParams?.width = 0
+                                            } else if (c.javaClass.simpleName == "ComposeView") {
+                                                setMarginsInPlace(c, inner.layoutDirection, 0, 0)
+                                                if (c.visibility != View.GONE) c.visibility = View.GONE
+                                            }
                                         }
-                                    }
-                                    if (systemIconsId != 0 && inner.id == systemIconsId && statusIconsId != 0) {
-                                        val statusIcons = inner.findViewById<ViewGroup>(statusIconsId)
-                                        if (statusIcons != null) {
-                                            val hasVis = statusIcons.visibility == View.VISIBLE &&
-                                                (statusIcons.measuredWidth > 0 || statusIcons.width > 0)
-                                            syncSiblingsBridge?.invoke(inner, statusIcons, hasVis)
+                                        if (systemIconsId != 0 && inner.id == systemIconsId && statusIconsId != 0) {
+                                            val innerMeta = metaOf(inner)
+                                            val statusIcons = innerMeta.statusIconsRef
+                                                ?.takeIf { it.parent === inner }
+                                                ?: inner.findViewById<ViewGroup>(statusIconsId)?.also {
+                                                    innerMeta.statusIconsRef = it
+                                                }
+                                            if (statusIcons != null) {
+                                                val hasVis = statusIcons.visibility == View.VISIBLE &&
+                                                    (statusIcons.measuredWidth > 0 || statusIcons.width > 0)
+                                                syncSiblingsBridge?.invoke(inner, statusIcons, hasVis)
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                        val maxRightW = (totalW - spaceW).coerceAtLeast(0)
+                            val maxRightW = (totalW - spaceW).coerceAtLeast(0)
 
-                        rightView.measure(
-                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                            View.MeasureSpec.makeMeasureSpec(contentH, View.MeasureSpec.EXACTLY)
-                        )
-                        val rawRightW = rightView.measuredWidth
-                        val neededRightW = rawRightW.coerceAtMost(maxRightW)
-                        val availLeftW = (totalW - neededRightW - spaceW).coerceAtLeast(0)
-
-                        if (neededRightW != rawRightW) {
                             rightView.measure(
-                                View.MeasureSpec.makeMeasureSpec(neededRightW, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                                View.MeasureSpec.makeMeasureSpec(contentH, View.MeasureSpec.EXACTLY)
+                            )
+                            val rawRightW = rightView.measuredWidth
+                            val neededRightW = rawRightW.coerceAtMost(maxRightW)
+                            val availLeftW = (totalW - neededRightW - spaceW).coerceAtLeast(0)
+
+                            if (neededRightW != rawRightW) {
+                                rightView.measure(
+                                    View.MeasureSpec.makeMeasureSpec(neededRightW, View.MeasureSpec.EXACTLY),
+                                    View.MeasureSpec.makeMeasureSpec(contentH, View.MeasureSpec.EXACTLY)
+                                )
+                            }
+                            leftView?.measure(
+                                View.MeasureSpec.makeMeasureSpec(availLeftW, View.MeasureSpec.EXACTLY),
                                 View.MeasureSpec.makeMeasureSpec(contentH, View.MeasureSpec.EXACTLY)
                             )
                         }
-                        leftView?.measure(
-                            View.MeasureSpec.makeMeasureSpec(availLeftW, View.MeasureSpec.EXACTLY),
-                            View.MeasureSpec.makeMeasureSpec(contentH, View.MeasureSpec.EXACTLY)
-                        )
                     }
                 }
         }
@@ -496,14 +510,22 @@ internal object NothingStatusbarHelper {
                     .suppressError()
                     .runAfter { chain, _ ->
                         if (!isDualStatusbarEnabled() && getClockPosition() == 2) {
-                            val clock = chain.thisObject as? View ?: return@runAfter
-                            val sysIcons = clock.parent as? ViewGroup ?: return@runAfter
-                            if (systemIconsId != 0 && sysIcons.id == systemIconsId && statusIconsId != 0) {
-                                val statusIcons = sysIcons.findViewById<ViewGroup>(statusIconsId) ?: return@runAfter
-                                val hasVis = statusIcons.visibility == View.VISIBLE &&
-                                    (statusIcons.measuredWidth > 0 || statusIcons.width > 0)
-                                if (syncSiblingsBridge?.invoke(sysIcons, statusIcons, hasVis) == true) {
-                                    sysIcons.requestLayout()
+                            runCatching {
+                                val clock = chain.thisObject as? View ?: return@runCatching
+                                val sysIcons = clock.parent as? ViewGroup ?: return@runCatching
+                                if (systemIconsId != 0 && sysIcons.id == systemIconsId && statusIconsId != 0) {
+                                    val sysMeta = metaOf(sysIcons)
+                                    val statusIcons = sysMeta.statusIconsRef
+                                        ?.takeIf { it.parent === sysIcons }
+                                        ?: sysIcons.findViewById<ViewGroup>(statusIconsId)?.also {
+                                            sysMeta.statusIconsRef = it
+                                        }
+                                        ?: return@runCatching
+                                    val hasVis = statusIcons.visibility == View.VISIBLE &&
+                                        (statusIcons.measuredWidth > 0 || statusIcons.width > 0)
+                                    if (syncSiblingsBridge?.invoke(sysIcons, statusIcons, hasVis) == true) {
+                                        sysIcons.requestLayout()
+                                    }
                                 }
                             }
                         }
@@ -540,7 +562,6 @@ internal object NothingStatusbarHelper {
             .apply()
 
         val sysRes = context.resources
-        val density = sysRes.displayMetrics.density
         val systemIconsId = sysRes.getIdentifier("system_icons", "id", SYSTEMUI_PACKAGE)
         val statusIconsId = sysRes.getIdentifier("statusIcons", "id", SYSTEMUI_PACKAGE)
         val viewStateTagId = sysRes.getIdentifier("status_bar_view_state_tag", "id", SYSTEMUI_PACKAGE)
@@ -556,17 +577,36 @@ internal object NothingStatusbarHelper {
         val signalSizeDimenId = sysRes.getIdentifier("status_bar_mobile_signal_size", "dimen", SYSTEMUI_PACKAGE)
         val sysIconSizeDimenId = sysRes.getIdentifier("status_bar_system_icon_size", "dimen", SYSTEMUI_PACKAGE)
 
-        val iconGapPx = (density * 4.0f).roundToInt().coerceAtLeast(4)
-        val badgeClearancePx = (density * 2.35f).coerceAtLeast(3f)
-        val minBadgeProtrusionPx = context.toPx(2).coerceAtLeast(2)
-        val badgeShiftUpPx = -context.toPx(3).toFloat()
-        val defaultBatterySideMarginPx = context.toPx(2)
-        val minClockGapPx = (density * 4.65f).roundToInt().coerceAtLeast(iconGapPx + 2)
-        val rightClockPadEndPx = context.toPx(2)
+        var density = sysRes.displayMetrics.density
+        var iconGapPx = (density * 4.0f).roundToInt().coerceAtLeast(4)
+        var badgeClearancePx = (density * 2.35f).coerceAtLeast(3f)
+        var minBadgeProtrusionPx = context.toPx(2).coerceAtLeast(2)
+        var badgeShiftUpPx = -context.toPx(3).toFloat()
+        var defaultBatterySideMarginPx = context.toPx(2)
+        var minClockGapPx = (density * 4.65f).roundToInt().coerceAtLeast(iconGapPx + 2)
+        var rightClockPadEndPx = context.toPx(2)
 
-        val dotExtraDownPx = context.toPx(2)
-        val dotFallbackTopPx = context.toPx(6)
-        val dotFallbackExtraStartPx = context.toPx(3)
+        var dotExtraDownPx = context.toPx(2)
+        var dotFallbackTopPx = context.toPx(6)
+        var dotFallbackExtraStartPx = context.toPx(3)
+
+        fun refreshDensityMetricsIfNeeded(res: Resources) {
+            val curDensity = res.displayMetrics.density
+            if (curDensity == density || curDensity <= 0f) return
+            density = curDensity
+            iconGapPx = (density * 4.0f).roundToInt().coerceAtLeast(4)
+            badgeClearancePx = (density * 2.35f).coerceAtLeast(3f)
+            minBadgeProtrusionPx = (density * 2f).roundToInt().coerceAtLeast(2)
+            badgeShiftUpPx = -(density * 3f).roundToInt().toFloat()
+            defaultBatterySideMarginPx = (density * 2f).roundToInt()
+            minClockGapPx = (density * 4.65f).roundToInt().coerceAtLeast(iconGapPx + 2)
+            rightClockPadEndPx = (density * 2f).roundToInt()
+            dotExtraDownPx = (density * 2f).roundToInt()
+            dotFallbackTopPx = (density * 6f).roundToInt()
+            dotFallbackExtraStartPx = (density * 3f).roundToInt()
+            silhouetteCache.clear()
+            badgeOriginCache.clear()
+        }
 
         val tmpLoc = IntArray(2)
         val tmpRect = Rect()
@@ -1514,13 +1554,16 @@ internal object NothingStatusbarHelper {
             hookMethod("reloadDimens")
                 .suppressError()
                 .runAfter { chain, _ ->
-                    val container = chain.thisObject as? ViewGroup ?: return@runAfter
-                    if (!isTargetStatusIconContainer(container)) return@runAfter
-                    sicIconSpacingField?.setInt(container, iconGapPx)
-                    sicMobileSpacingField?.setInt(container, iconGapPx)
-                    sicCastSpacingField?.setInt(container, iconGapPx)
-                    if (container.paddingStart != 0 || container.paddingEnd != 0) {
-                        container.setPaddingRelative(0, container.paddingTop, 0, container.paddingBottom)
+                    runCatching {
+                        val container = chain.thisObject as? ViewGroup ?: return@runCatching
+                        if (!isTargetStatusIconContainer(container)) return@runCatching
+                        refreshDensityMetricsIfNeeded(container.resources)
+                        sicIconSpacingField?.setInt(container, iconGapPx)
+                        sicMobileSpacingField?.setInt(container, iconGapPx)
+                        sicCastSpacingField?.setInt(container, iconGapPx)
+                        if (container.paddingStart != 0 || container.paddingEnd != 0) {
+                            container.setPaddingRelative(0, container.paddingTop, 0, container.paddingBottom)
+                        }
                     }
                 }
 
@@ -1561,29 +1604,31 @@ internal object NothingStatusbarHelper {
             hookMethod("onMeasure")
                 .suppressError()
                 .runBefore { chain ->
-                    val container = chain.thisObject as? ViewGroup ?: return@runBefore
-                    if (!isTargetStatusIconContainer(container)) return@runBefore
-                    (container.layoutParams as? LinearLayout.LayoutParams)?.apply {
-                        if (width == 0 && weight > 0f) {
-                            width = LinearLayout.LayoutParams.WRAP_CONTENT
-                            weight = 0f
-                        }
-                    }
-                    if (container.paddingStart != 0 || container.paddingEnd != 0) {
-                        container.setPaddingRelative(0, container.paddingTop, 0, container.paddingBottom)
-                    }
-                    for (i in 0 until container.childCount) {
-                        val child = container.getChildAt(i) ?: continue
-                        if (child.visibility == View.GONE) continue
-                        val slot = getSlotFast(child)
-                        if (slot == "mobile") {
-                            val lp = child.layoutParams
-                            if (lp != null && lp.width != ViewGroup.LayoutParams.WRAP_CONTENT) {
-                                lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                    runCatching {
+                        val container = chain.thisObject as? ViewGroup ?: return@runCatching
+                        if (!isTargetStatusIconContainer(container)) return@runCatching
+                        (container.layoutParams as? LinearLayout.LayoutParams)?.apply {
+                            if (width == 0 && weight > 0f) {
+                                width = LinearLayout.LayoutParams.WRAP_CONTENT
+                                weight = 0f
                             }
-                            (unwrapStatusIconView(child) as? ViewGroup)?.let { syncMobileTypeBadge(it) }
-                        } else if (slot == "network_speed") {
-                            applyTabularFontToNetworkSpeed(unwrapStatusIconView(child))
+                        }
+                        if (container.paddingStart != 0 || container.paddingEnd != 0) {
+                            container.setPaddingRelative(0, container.paddingTop, 0, container.paddingBottom)
+                        }
+                        for (i in 0 until container.childCount) {
+                            val child = container.getChildAt(i) ?: continue
+                            if (child.visibility == View.GONE) continue
+                            val slot = getSlotFast(child)
+                            if (slot == "mobile") {
+                                val lp = child.layoutParams
+                                if (lp != null && lp.width != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                                    lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                                }
+                                (unwrapStatusIconView(child) as? ViewGroup)?.let { syncMobileTypeBadge(it) }
+                            } else if (slot == "network_speed") {
+                                applyTabularFontToNetworkSpeed(unwrapStatusIconView(child))
+                            }
                         }
                     }
                 }
@@ -1591,212 +1636,217 @@ internal object NothingStatusbarHelper {
             hookMethod("onMeasure")
                 .suppressError()
                 .runAfter { chain, _ ->
-                    val container = chain.thisObject as? ViewGroup ?: return@runAfter
-                    if (!isTargetStatusIconContainer(container)) return@runAfter
+                    runCatching {
+                        val container = chain.thisObject as? ViewGroup ?: return@runCatching
+                        if (!isTargetStatusIconContainer(container)) return@runCatching
 
-                    val widthSpec = (chain.args.getOrNull(0) as? Int) ?: return@runAfter
-                    val specMode = View.MeasureSpec.getMode(widthSpec)
-                    val specSize = View.MeasureSpec.getSize(widthSpec)
+                        val widthSpec = (chain.args.getOrNull(0) as? Int) ?: return@runCatching
+                        val specMode = View.MeasureSpec.getMode(widthSpec)
+                        val specSize = View.MeasureSpec.getSize(widthSpec)
 
-                    @Suppress("UNCHECKED_CAST")
-                    val measureViews = sicMeasureViewsField?.get(container) as? ArrayList<View>
-                        ?: return@runAfter
-                    val showHideCtrl = sicGetShowHideCtrlMethod?.invoke(container)
-                    val shouldRestrict = sicShouldRestrictField?.getBoolean(container) ?: true
-                    val maxIcons = sicMaxIconsField?.getInt(container) ?: 20
-                    val underflowW = sicUnderflowWField?.getInt(container) ?: 0
+                        @Suppress("UNCHECKED_CAST")
+                        val measureViews = sicMeasureViewsField?.get(container) as? ArrayList<View>
+                            ?: return@runCatching
+                        val showHideCtrl = sicGetShowHideCtrlMethod?.invoke(container)
+                        val shouldRestrict = sicShouldRestrictField?.getBoolean(container) ?: true
+                        val maxIcons = sicMaxIconsField?.getInt(container) ?: 20
+                        val underflowW = sicUnderflowWField?.getInt(container) ?: 0
 
-                    val count = measureViews.size
-                    val iconLimit = if (count > maxIcons) maxIcons - 1 else maxIcons
-                    val overflowByCount = shouldRestrict && count > maxIcons
+                        val count = measureViews.size
+                        val iconLimit = if (count > maxIcons) maxIcons - 1 else maxIcons
+                        val overflowByCount = shouldRestrict && count > maxIcons
 
-                    var totalOpticalW = container.paddingLeft + container.paddingRight
-                    var placed = 0
-                    var prevFrac = 1f
-                    var underflowAdded = false
+                        var totalOpticalW = container.paddingLeft + container.paddingRight
+                        var placed = 0
+                        var prevFrac = 1f
+                        var underflowAdded = false
 
-                    for (step in 0 until count) {
-                        val view = measureViews[count - 1 - step]
-                        val packed = resolveChildOpticalSpanPacked(view, useMeasured = true)
-                        val frac = ((showHideCtrl?.let { shSettledAdvFracMethod?.invoke(it, view) as? Float })
-                            ?: 1f).coerceIn(0f, 1f)
+                        for (step in 0 until count) {
+                            val view = measureViews[count - 1 - step]
+                            val packed = resolveChildOpticalSpanPacked(view, useMeasured = true)
+                            val frac = ((showHideCtrl?.let { shSettledAdvFracMethod?.invoke(it, view) as? Float })
+                                ?: 1f).coerceIn(0f, 1f)
 
-                        if (!shouldRestrict || (placed < iconLimit && !underflowAdded)) {
-                            if (placed > 0) {
-                                totalOpticalW += (iconGapPx * min(frac, prevFrac)).roundToInt()
+                            if (!shouldRestrict || (placed < iconLimit && !underflowAdded)) {
+                                if (placed > 0) {
+                                    totalOpticalW += (iconGapPx * min(frac, prevFrac)).roundToInt()
+                                }
+                                totalOpticalW += (spanOptW(packed) * frac).roundToInt()
+                                prevFrac = frac
+                                placed++
+                            } else if (!underflowAdded) {
+                                totalOpticalW += underflowW
+                                underflowAdded = true
                             }
-                            totalOpticalW += (spanOptW(packed) * frac).roundToInt()
-                            prevFrac = frac
-                            placed++
-                        } else if (!underflowAdded) {
-                            totalOpticalW += underflowW
-                            underflowAdded = true
-                        }
-                    }
-
-                    val needsUnderflow: Boolean
-                    val decidedFromExactly: Boolean
-                    val finalMeasuredW: Int
-
-                    when (specMode) {
-                        View.MeasureSpec.EXACTLY -> {
-                            needsUnderflow = overflowByCount || totalOpticalW > specSize
-                            decidedFromExactly = true
-                            finalMeasuredW = specSize
                         }
 
-                        View.MeasureSpec.AT_MOST -> {
-                            needsUnderflow = overflowByCount || totalOpticalW > specSize
-                            decidedFromExactly = false
-                            finalMeasuredW = min(totalOpticalW, specSize)
+                        val needsUnderflow: Boolean
+                        val decidedFromExactly: Boolean
+                        val finalMeasuredW: Int
+
+                        when (specMode) {
+                            View.MeasureSpec.EXACTLY -> {
+                                needsUnderflow = overflowByCount || totalOpticalW > specSize
+                                decidedFromExactly = true
+                                finalMeasuredW = specSize
+                            }
+
+                            View.MeasureSpec.AT_MOST -> {
+                                needsUnderflow = overflowByCount || totalOpticalW > specSize
+                                decidedFromExactly = false
+                                finalMeasuredW = min(totalOpticalW, specSize)
+                            }
+
+                            else -> {
+                                needsUnderflow = overflowByCount
+                                decidedFromExactly = false
+                                finalMeasuredW = totalOpticalW
+                            }
                         }
 
-                        else -> {
-                            needsUnderflow = overflowByCount
-                            decidedFromExactly = false
-                            finalMeasuredW = totalOpticalW
-                        }
-                    }
-
-                    setMeasuredDimensionMethod?.invoke(
-                        container,
-                        finalMeasuredW.coerceAtLeast(0),
-                        container.measuredHeight
-                    )
-                    sicNeedsUnderflowField?.setBoolean(container, needsUnderflow)
-                    sicDecidedExactlyField?.setBoolean(container, decidedFromExactly)
-                    sicNtNeedWField?.setInt(
-                        container,
-                        if (needsUnderflow) totalOpticalW else min(totalOpticalW, finalMeasuredW)
-                    )
-
-                    val parent = container.parent as? ViewGroup
-                    if (parent != null && systemIconsId != 0 && parent.id == systemIconsId) {
-                        syncSystemIconsSiblings(
-                            systemIcons = parent,
-                            statusIcons = container,
-                            hasVisibleStatusIcons = count > 0 && finalMeasuredW > 0
+                        setMeasuredDimensionMethod?.invoke(
+                            container,
+                            finalMeasuredW.coerceAtLeast(0),
+                            container.measuredHeight
                         )
+                        sicNeedsUnderflowField?.setBoolean(container, needsUnderflow)
+                        sicDecidedExactlyField?.setBoolean(container, decidedFromExactly)
+                        sicNtNeedWField?.setInt(
+                            container,
+                            if (needsUnderflow) totalOpticalW else min(totalOpticalW, finalMeasuredW)
+                        )
+
+                        val parent = container.parent as? ViewGroup
+                        if (parent != null && systemIconsId != 0 && parent.id == systemIconsId) {
+                            syncSystemIconsSiblings(
+                                systemIcons = parent,
+                                statusIcons = container,
+                                hasVisibleStatusIcons = count > 0 && finalMeasuredW > 0
+                            )
+                        }
                     }
                 }
 
             hookMethod("calculateIconTranslations")
                 .suppressError()
                 .runAfter { chain, _ ->
-                    val container = chain.thisObject as? ViewGroup ?: return@runAfter
-                    if (!isTargetStatusIconContainer(container) || viewStateTagId == 0) return@runAfter
+                    runCatching {
+                        val container = chain.thisObject as? ViewGroup ?: return@runCatching
+                        if (!isTargetStatusIconContainer(container) || viewStateTagId == 0) return@runCatching
+                        val ntRawVisibleMethod = sicNtRawVisibleMethod ?: return@runCatching
 
-                    @Suppress("UNCHECKED_CAST")
-                    val layoutStates = sicLayoutStatesField?.get(container) as? ArrayList<Any>
-                        ?: return@runAfter
-                    val showHideCtrl = sicGetShowHideCtrlMethod?.invoke(container)
-                    val shouldRestrict = sicShouldRestrictField?.getBoolean(container) ?: true
-                    val maxIcons = sicMaxIconsField?.getInt(container) ?: 20
-                    val maxDots = sicMaxDotsField?.getInt(container) ?: 0
-                    val staticDotDiameter = sicStaticDotDiamField?.getInt(container) ?: 0
-                    val dotPadding = sicDotPaddingField?.getInt(container) ?: 0
-                    val iconDotFrameWidth = sicIconDotFrameWField?.getInt(container) ?: 0
-                    val underflowW = sicUnderflowWField?.getInt(container) ?: 0
-                    val needsUnderflow = sicNeedsUnderflowField?.getBoolean(container) ?: false
+                        @Suppress("UNCHECKED_CAST")
+                        val layoutStates = sicLayoutStatesField?.get(container) as? ArrayList<Any>
+                            ?: return@runCatching
+                        val showHideCtrl = sicGetShowHideCtrlMethod?.invoke(container)
+                        val shouldRestrict = sicShouldRestrictField?.getBoolean(container) ?: true
+                        val maxIcons = sicMaxIconsField?.getInt(container) ?: 20
+                        val maxDots = sicMaxDotsField?.getInt(container) ?: 0
+                        val staticDotDiameter = sicStaticDotDiamField?.getInt(container) ?: 0
+                        val dotPadding = sicDotPaddingField?.getInt(container) ?: 0
+                        val iconDotFrameWidth = sicIconDotFrameWField?.getInt(container) ?: 0
+                        val underflowW = sicUnderflowWField?.getInt(container) ?: 0
+                        val needsUnderflow = sicNeedsUnderflowField?.getBoolean(container) ?: false
 
-                    layoutStates.clear()
-                    val width = container.width.toFloat()
-                    val padStart = container.paddingStart.toFloat()
-                    val padEnd = container.paddingEnd.toFloat()
+                        layoutStates.clear()
+                        val width = container.width.toFloat()
+                        val padStart = container.paddingStart.toFloat()
+                        val padEnd = container.paddingEnd.toFloat()
 
-                    var cursor = width - padEnd
-                    var placed = 0
-                    var prevFrac = 1f
+                        var cursor = width - padEnd
+                        var placed = 0
+                        var prevFrac = 1f
 
-                    for (i in container.childCount - 1 downTo 0) {
-                        val child = container.getChildAt(i) ?: continue
-                        val viewState = child.getTag(viewStateTagId) ?: continue
-                        val cMeta = metaOf(child)
+                        for (i in container.childCount - 1 downTo 0) {
+                            val child = container.getChildAt(i) ?: continue
+                            val viewState = child.getTag(viewStateTagId) ?: continue
+                            val cMeta = metaOf(child)
 
-                        if (!cMeta.unclipped) {
-                            unclipSubtree(child)
-                            cMeta.unclipped = true
-                        }
+                            if (!cMeta.unclipped) {
+                                unclipSubtree(child)
+                                cMeta.unclipped = true
+                            }
 
-                        val rawVis = (sicNtRawVisibleMethod?.invoke(container, child) as? Boolean) ?: false
-                        val layoutVis = (showHideCtrl?.let {
-                            shIsLayoutVisibleMethod?.invoke(it, child, rawVis) as? Boolean
-                        }) ?: rawVis
+                            val rawVis = (ntRawVisibleMethod.invoke(container, child) as? Boolean) ?: false
+                            val layoutVis = (showHideCtrl?.let {
+                                shIsLayoutVisibleMethod?.invoke(it, child, rawVis) as? Boolean
+                            }) ?: rawVis
 
-                        if (!layoutVis) {
-                            stateVisibleStateField?.setInt(viewState, 2)
-                            stateSetXTransMethod?.invoke(viewState, width)
-                            continue
-                        }
+                            if (!layoutVis) {
+                                stateVisibleStateField?.setInt(viewState, 2)
+                                stateSetXTransMethod?.invoke(viewState, width)
+                                continue
+                            }
 
-                        val packed = resolveChildOpticalSpanPacked(child, useMeasured = false)
-                        val optW = spanOptW(packed).toFloat()
-                        val frac = ((showHideCtrl?.let { shAdvFracMethod?.invoke(it, child) as? Float })
-                            ?: 1f).coerceIn(0f, 1f)
-                        val managedShift = (showHideCtrl?.let {
-                            shGetManagedShiftMethod?.invoke(it, child, iconDotFrameWidth) as? Float
-                        }) ?: 0f
+                            val packed = resolveChildOpticalSpanPacked(child, useMeasured = false)
+                            val optW = spanOptW(packed).toFloat()
+                            val frac = ((showHideCtrl?.let { shAdvFracMethod?.invoke(it, child) as? Float })
+                                ?: 1f).coerceIn(0f, 1f)
+                            val managedShift = (showHideCtrl?.let {
+                                shGetManagedShiftMethod?.invoke(it, child, iconDotFrameWidth) as? Float
+                            }) ?: 0f
 
-                        val rightInkTarget = if (placed > 0) {
-                            cursor - iconGapPx * min(frac, prevFrac)
-                        } else {
-                            cursor
-                        }
-                        val nextCursor = rightInkTarget - optW * frac
-                        val childX = nextCursor - spanInkL(packed)
-
-                        stateVisibleStateField?.setInt(viewState, 0)
-                        stateSetXTransMethod?.invoke(viewState, childX + managedShift)
-                        layoutStates.add(0, viewState)
-
-                        cursor = nextCursor
-                        prevFrac = frac
-                        placed++
-                    }
-
-                    val totalVisible = layoutStates.size
-                    val maxVisible = if (totalVisible > maxIcons) maxIcons - 1 else maxIcons
-                    var underflowStart = max(padStart, width - padEnd - underflowW).toInt()
-                    var firstUnderflowIdx = -1
-                    var kept = 0
-
-                    for (idx in totalVisible - 1 downTo 0) {
-                        val st = layoutStates[idx]
-                        val xTrans = (stateGetXTransMethod?.invoke(st) as? Float) ?: 0f
-                        if ((needsUnderflow && xTrans < padStart + underflowW) ||
-                            (shouldRestrict && kept >= maxVisible)
-                        ) {
-                            firstUnderflowIdx = idx
-                            break
-                        }
-                        underflowStart = max(padStart, xTrans - underflowW - iconGapPx).toInt()
-                        kept++
-                    }
-                    sicUnderflowStartField?.setInt(container, underflowStart)
-
-                    if (firstUnderflowIdx != -1) {
-                        val dotStep = staticDotDiameter + dotPadding
-                        var dotX = (underflowStart + underflowW - iconDotFrameWidth).toFloat()
-                        var dots = 0
-                        for (idx in firstUnderflowIdx downTo 0) {
-                            val st = layoutStates[idx]
-                            if (dots < maxDots) {
-                                stateSetXTransMethod?.invoke(st, dotX)
-                                stateVisibleStateField?.setInt(st, 1)
-                                dotX -= dotStep
-                                dots++
+                            val rightInkTarget = if (placed > 0) {
+                                cursor - iconGapPx * min(frac, prevFrac)
                             } else {
-                                stateVisibleStateField?.setInt(st, 2)
+                                cursor
+                            }
+                            val nextCursor = rightInkTarget - optW * frac
+                            val childX = nextCursor - spanInkL(packed)
+
+                            stateVisibleStateField?.setInt(viewState, 0)
+                            stateSetXTransMethod?.invoke(viewState, childX + managedShift)
+                            layoutStates.add(0, viewState)
+
+                            cursor = nextCursor
+                            prevFrac = frac
+                            placed++
+                        }
+
+                        val totalVisible = layoutStates.size
+                        val maxVisible = if (totalVisible > maxIcons) maxIcons - 1 else maxIcons
+                        var underflowStart = max(padStart, width - padEnd - underflowW).toInt()
+                        var firstUnderflowIdx = -1
+                        var kept = 0
+
+                        for (idx in totalVisible - 1 downTo 0) {
+                            val st = layoutStates[idx]
+                            val xTrans = (stateGetXTransMethod?.invoke(st) as? Float) ?: 0f
+                            if ((needsUnderflow && xTrans < padStart + underflowW) ||
+                                (shouldRestrict && kept >= maxVisible)
+                            ) {
+                                firstUnderflowIdx = idx
+                                break
+                            }
+                            underflowStart = max(padStart, xTrans - underflowW - iconGapPx).toInt()
+                            kept++
+                        }
+                        sicUnderflowStartField?.setInt(container, underflowStart)
+
+                        if (firstUnderflowIdx != -1) {
+                            val dotStep = staticDotDiameter + dotPadding
+                            var dotX = (underflowStart + underflowW - iconDotFrameWidth).toFloat()
+                            var dots = 0
+                            for (idx in firstUnderflowIdx downTo 0) {
+                                val st = layoutStates[idx]
+                                if (dots < maxDots) {
+                                    stateSetXTransMethod?.invoke(st, dotX)
+                                    stateVisibleStateField?.setInt(st, 1)
+                                    dotX -= dotStep
+                                    dots++
+                                } else {
+                                    stateVisibleStateField?.setInt(st, 2)
+                                }
                             }
                         }
-                    }
 
-                    if (container.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
-                        for (i in 0 until container.childCount) {
-                            val child = container.getChildAt(i) ?: continue
-                            val st = child.getTag(viewStateTagId) ?: continue
-                            val xTrans = (stateGetXTransMethod?.invoke(st) as? Float) ?: 0f
-                            stateSetXTransMethod?.invoke(st, width - xTrans - child.width)
+                        if (container.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+                            for (i in 0 until container.childCount) {
+                                val child = container.getChildAt(i) ?: continue
+                                val st = child.getTag(viewStateTagId) ?: continue
+                                val xTrans = (stateGetXTransMethod?.invoke(st) as? Float) ?: 0f
+                                stateSetXTransMethod?.invoke(st, width - xTrans - child.width)
+                            }
                         }
                     }
                 }
@@ -1804,10 +1854,13 @@ internal object NothingStatusbarHelper {
             hookMethod("applyIconStates")
                 .suppressError()
                 .runAfter { chain, _ ->
-                    val container = chain.thisObject as? ViewGroup ?: return@runAfter
-                    if (!isTargetStatusIconContainer(container)) return@runAfter
-                    val showHideCtrl = sicGetShowHideCtrlMethod?.invoke(container)
-                    emitDiagnosticsIfChanged(container, showHideCtrl)
+                    if (!Log.isLoggable(DIAG_TAG, Log.DEBUG)) return@runAfter
+                    runCatching {
+                        val container = chain.thisObject as? ViewGroup ?: return@runCatching
+                        if (!isTargetStatusIconContainer(container)) return@runCatching
+                        val showHideCtrl = sicGetShowHideCtrlMethod?.invoke(container)
+                        emitDiagnosticsIfChanged(container, showHideCtrl)
+                    }
                 }
         }
 

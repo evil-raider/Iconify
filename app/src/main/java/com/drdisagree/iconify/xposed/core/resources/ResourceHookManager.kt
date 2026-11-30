@@ -6,7 +6,6 @@ import android.content.res.TypedArray
 import com.drdisagree.iconify.xposed.core.XposedRuntime
 import com.drdisagree.iconify.xposed.core.hook.UnhookHandle
 import com.drdisagree.iconify.xposed.core.hook.hookMethod
-import com.drdisagree.iconify.xposed.modules.extras.utils.misc.ViewHelper.toPx
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.roundToInt
@@ -147,11 +146,12 @@ object ResourceHookManager {
     ): Any? {
         val data = typeReplacements[resId]?.firstOrNull { it.condition() } ?: return null
         val value = data.value()
-        return if (data.type == ResourceHookType.DIMENSION) {
-            val px = context?.toPx((value as Number).toInt()) ?: (value as Number).toInt()
-            if (toPixels) px else px.toFloat()
-        } else if (toPixels) {
-            context?.toPx((value as Number).toInt())
+        return if (data.type == ResourceHookType.DIMENSION || toPixels) {
+            if (value !is Number) return value
+            val pxFloat = context?.resources?.displayMetrics?.density?.let {
+                value.toFloat() * it
+            } ?: value.toFloat()
+            if (toPixels) pxFloat.roundToInt() else pxFloat
         } else {
             value
         }

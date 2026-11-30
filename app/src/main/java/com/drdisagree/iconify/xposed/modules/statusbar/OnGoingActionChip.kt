@@ -184,6 +184,8 @@ class OnGoingActionChip(context: Context) : ModPack(context) {
         hookComposeStatusBar()
     }
 
+    private val clockComposerIndexCache = java.util.concurrent.ConcurrentHashMap<Method, Int>()
+
     private fun hookComposeStatusBar() {
         if (!ComposeViewHost.isAvailable) return
 
@@ -199,19 +201,23 @@ class OnGoingActionChip(context: Context) : ModPack(context) {
                 if (!onGoingActionChipEnabled || mOnGoingActionChipView == null) return@runAfter
 
                 val method = chain.executable as Method
-                val isClockComposable =
-                    method.parameterTypes.any { it.name == ComposeToolkit.COMPOSER_CLASS } &&
-                            method.parameterTypes.any { it.name.endsWith(".ClockViewModel") }
-                if (!isClockComposable) return@runAfter
+                val composerIndex = clockComposerIndexCache.getOrPut(method) {
+                    val params = method.parameterTypes
+                    val hasClockVm = params.any { it.name.endsWith(".ClockViewModel") }
+                    if (hasClockVm) {
+                        params.indexOfFirst { it.name == ComposeToolkit.COMPOSER_CLASS }
+                    } else {
+                        -1
+                    }
+                }
+                if (composerIndex == -1) return@runAfter
 
                 val isCalledFromStatusBar = Thread.currentThread().stackTrace.any {
                     it.className.startsWith("$SYSTEMUI_PACKAGE.statusbar.pipeline.shared.ui.composable.StatusBarRootKt")
                 }
                 if (!isCalledFromStatusBar) return@runAfter
 
-                val composer = chain.args.getOrNull(
-                    ComposeToolkit.parameterIndex(method, ComposeToolkit.COMPOSER_CLASS)
-                ) ?: return@runAfter
+                val composer = chain.args.getOrNull(composerIndex) ?: return@runAfter
 
                 ComposeViewHost.emitInGroup(composer, COMPOSE_CHIP_GROUP_KEY) { context ->
                     FrameLayout(context).apply {

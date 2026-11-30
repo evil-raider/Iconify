@@ -42,20 +42,27 @@ import com.drdisagree.iconify.xposed.core.reflect.getFieldSilently
 import com.drdisagree.iconify.xposed.core.reflect.isMethodAvailable
 import com.drdisagree.iconify.xposed.core.reflect.setExtraField
 import com.drdisagree.iconify.xposed.core.reflect.setFieldSilently
+import com.drdisagree.iconify.xposed.modules.extras.callbacks.ConfigurationCallback
 import com.drdisagree.iconify.xposed.utils.XPrefs.Xprefs
 import com.materialkolor.quantize.QuantizerCelebi
 import com.materialkolor.score.Score
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 @SuppressLint("DiscouragedApi")
 @Suppress("deprecation", "UNCHECKED_CAST")
 class ColorizeNotificationView(context: Context) : ModPack(context) {
 
+    @Volatile
     private var coloredNotificationView = false
+    @Volatile
     private var coloredNotificationAlternativeColor = false
+    @Volatile
     private var titleResId = 0
+    @Volatile
     private var subTextResId = 0
     private var schemeStyle: Any = 6
+    private val pkgColorCache = ConcurrentHashMap<String, Int>()
 
     override fun updatePrefs(vararg key: String) {
         Xprefs.apply {
@@ -63,9 +70,20 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
             coloredNotificationAlternativeColor =
                 getBoolean(XposedKey.COLORED_NOTIFICATION_VIEW_ALTERNATIVE)
         }
+        pkgColorCache.clear()
     }
 
     override fun handleLoadPackage(packageParam: PackageParam) {
+        runCatching {
+            ConfigurationCallback.getInstance().registerConfigListener(
+                object : ConfigurationCallback.ConfigurationListener {
+                    override fun onThemeChanged() {
+                        pkgColorCache.clear()
+                    }
+                }
+            )
+        }
+
         val colorSchemeClass = findClass("$SYSTEMUI_PACKAGE.monet.ColorScheme")
         val monetStyleClass = findClass(
             "$SYSTEMUI_PACKAGE.monet.Style",
@@ -100,6 +118,32 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
             schemeStyle = 6
         }
 
+        fun Notification.applyCachedExtraColorsToBuilder(
+            builder: Notification.Builder,
+            semiTransparentBg: Boolean
+        ) {
+            val mParams = builder.getField("mParams")
+            mParams.callMethod("reset")
+            builder.callMethod("getColors", mParams)
+
+            val mColors = builder.getField("mColors")
+            COLOR_FIELDS.forEach { fieldName ->
+                val value = if (fieldName == "mBackgroundColor") {
+                    if (semiTransparentBg) {
+                        (getExtraFieldSilently("mNotifyBackgroundColor") as? Int)?.withSemiTransparency()
+                    } else {
+                        getExtraFieldSilently("mNotifyBackgroundColorOpaque") as? Int
+                            ?: getExtraFieldSilently("mNotifyBackgroundColor") as? Int
+                    }
+                } else {
+                    getExtraFieldSilently(fieldName)
+                }
+                if (value != null) {
+                    mColors.setFieldSilently(fieldName, value)
+                }
+            }
+        }
+
         fun Notification.initializeColors(
             builder: Notification.Builder,
             packageContext: Context
@@ -119,46 +163,67 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
                     mContext.packageName
                 ), mContext.theme
             )
-
-            val packageManager = packageContext.packageManager
-            val notifyIcon = try {
-                packageManager.getApplicationIcon(pkgName)
-            } catch (_: Throwable) {
-                fallbackColor.toDrawable()
-            }
+            val altMode = coloredNotificationAlternativeColor
+            val darkTheme = packageContext.resources.configuration.isNightModeActive
+            val sig = "$pkgName|$darkTheme|$altMode|$fallbackColor"
 
             builder.callMethod("makeNotificationGroupHeader")
 
+            if (getExtraFieldSilently("mColorizeSig") == sig &&
+                getExtraFieldSilently("mPrimaryTextColor") != null
+            ) {
+                applyCachedExtraColorsToBuilder(builder, semiTransparentBg = false)
+                return
+            }
+
             var wallpaperColors: WallpaperColors? = null
-            var primaryColor: Int
+            val cacheKey = "$pkgName|$altMode|$fallbackColor"
+            val cachedPrimary = pkgColorCache[cacheKey]
+            val primaryColor: Int = if (cachedPrimary != null) {
+                cachedPrimary
+            } else {
+                val packageManager = packageContext.packageManager
+                val notifyIcon = try {
+                    packageManager.getApplicationIcon(pkgName)
+                } catch (_: Throwable) {
+                    fallbackColor.toDrawable()
+                }
 
-            if (!coloredNotificationAlternativeColor) {
-                // Default: use WallpaperColors dominant/secondary color from the app icon
-                wallpaperColors = WallpaperColors.fromDrawable(notifyIcon)
-                primaryColor = wallpaperColors.primaryColor.toArgb()
+                val computed = if (!altMode) {
+                    // Default: use WallpaperColors dominant/secondary color from the app icon
+                    val wc = WallpaperColors.fromDrawable(notifyIcon)
+                    wallpaperColors = wc
+                    var color = wc.primaryColor.toArgb()
 
-                if (Color.luminance(primaryColor) > 0.9) {
-                    wallpaperColors.secondaryColor?.let {
-                        primaryColor = it.toArgb()
+                    if (Color.luminance(color) > 0.9) {
+                        wc.secondaryColor?.let {
+                            color = it.toArgb()
+                        }
+                    }
+                    color
+                } else {
+                    // Alternative: extract color via Monet QuantizerCelebi + Score
+                    val bitmap = notifyIcon.drawableToBitmap()
+                    val width = bitmap.width
+                    val height = bitmap.height
+                    val pixels = IntArray(width * height)
+                    bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+                    val quantized = QuantizerCelebi.quantize(pixels, 25)
+                    val scored = Score.score(quantized).firstOrNull()
+                    if (
+                        scored == null ||
+                        (scored == SCORE_GOOGLE_BLUE && !hasBlueHue(quantized))
+                    ) {
+                        fallbackColor
+                    } else {
+                        scored
                     }
                 }
-            } else {
-                // Alternative: extract color via Monet QuantizerCelebi + Score
-                val bitmap = notifyIcon.drawableToBitmap()
-                val width = bitmap.width
-                val height = bitmap.height
-                val pixels = IntArray(width * height)
-                bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-                val quantized = QuantizerCelebi.quantize(pixels, 25)
-                val scored = Score.score(quantized).firstOrNull()
-                primaryColor = if (
-                    scored == null ||
-                    (scored == SCORE_GOOGLE_BLUE && !hasBlueHue(quantized))
-                ) {
-                    fallbackColor
-                } else {
-                    scored
+                if (pkgColorCache.size >= MAX_PKG_COLOR_CACHE_SIZE) {
+                    pkgColorCache.clear()
                 }
+                pkgColorCache[cacheKey] = computed
+                computed
             }
 
             fun resolveWallpaperColors(): WallpaperColors =
@@ -166,7 +231,6 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
                     wallpaperColors = it
                 }
 
-            val darkTheme = packageContext.resources.configuration.isNightModeActive
             val colorScheme = runCatching {
                 colorSchemeClass.createInstance(
                     primaryColor,
@@ -264,11 +328,13 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
                 mColors.setFieldSilently(fieldName, value)
 
                 if (fieldName == "mBackgroundColor") {
+                    setExtraField("mNotifyBackgroundColorOpaque", value)
                     setExtraField("mNotifyBackgroundColor", value.withSemiTransparency())
                 } else {
                     setExtraField(fieldName, value)
                 }
             }
+            setExtraField("mColorizeSig", sig)
         }
 
         fun Notification.setTextColor(
@@ -329,42 +395,15 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
             .runAfter { chain, _ ->
                 if (!coloredNotificationView) return@runAfter
 
-                val context = chain.args[0] as Context
-                val notification = chain.args[1] as? Notification ?: return@runAfter
-                val builder = chain.thisObject as Notification.Builder
+                runCatching {
+                    val context = chain.args[0] as Context
+                    val notification = chain.args[1] as? Notification ?: return@runCatching
+                    val builder = chain.thisObject as Notification.Builder
 
-                notification.initializeColors(builder, context)
+                    notification.initializeColors(builder, context)
 
-                if (notification.getExtraFieldSilently("mPrimaryTextColor") != null) {
-                    val mParams = builder.getField("mParams")
-                    builder.callMethod("getColors", mParams)
-
-                    val mColors = builder.getField("mColors")
-
-                    listOf(
-                        "mBackgroundColor",
-                        "mProtectionColor",
-                        "mPrimaryTextColor",
-                        "mSecondaryTextColor",
-                        "mPrimaryAccentColor",
-                        "mSecondaryAccentColor",
-                        "mTertiaryAccentColor",
-                        "mOnTertiaryAccentTextColor",
-                        "mTertiaryFixedDimAccentColor",
-                        "mOnTertiaryFixedAccentTextColor",
-                        "mTextColor"
-                    ).forEach { fieldName ->
-                        if (fieldName == "mBackgroundColor") {
-                            mColors.setFieldSilently(
-                                fieldName,
-                                (notification.getExtraField("mNotifyBackgroundColor") as? Int)?.withSemiTransparency()
-                            )
-                        } else {
-                            mColors.setFieldSilently(
-                                fieldName,
-                                notification.getExtraField(fieldName)
-                            )
-                        }
+                    if (notification.getExtraFieldSilently("mPrimaryTextColor") != null) {
+                        notification.applyCachedExtraColorsToBuilder(builder, semiTransparentBg = true)
                     }
                 }
             }
@@ -377,101 +416,103 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
             .runAfter { chain, _ ->
                 if (!coloredNotificationView) return@runAfter
 
-                var entryFieldName: String? = null
+                runCatching {
+                    var entryFieldName: String? = null
 
-                for (field in chain.thisObject.javaClass.declaredFields) {
-                    if (notificationEntryClass!!.isAssignableFrom(field.type)) {
-                        entryFieldName = field.name
-                        break
+                    for (field in chain.thisObject.javaClass.declaredFields) {
+                        if (notificationEntryClass!!.isAssignableFrom(field.type)) {
+                            entryFieldName = field.name
+                            break
+                        }
                     }
-                }
 
-                if (entryFieldName == null) {
-                    log(
-                        this@ColorizeNotificationView,
-                        "Could not find NotificationEntry field"
-                    )
-                    return@runAfter
-                }
+                    if (entryFieldName == null) {
+                        log(
+                            this@ColorizeNotificationView,
+                            "Could not find NotificationEntry field"
+                        )
+                        return@runCatching
+                    }
 
-                val mEntry = chain.thisObject.getFieldSilently(entryFieldName)
-                    ?: return@runAfter
-                val expandableNotificationRow = mEntry.getFieldSilently("row")
-                    ?: return@runAfter
+                    val mEntry = chain.thisObject.getFieldSilently(entryFieldName)
+                        ?: return@runCatching
+                    val expandableNotificationRow = mEntry.getFieldSilently("row")
+                        ?: return@runCatching
 
-                val mSbn = mEntry.getField("mSbn")
-                val notification = mSbn.callMethod("getNotification") as Notification
+                    val mSbn = mEntry.getField("mSbn")
+                    val notification = mSbn.callMethod("getNotification") as Notification
 
-                val overflowColor = notification.getExtraFieldSilently("mSecondaryTextColor")
-                if (overflowColor != null) {
-                    expandableNotificationRow.setFieldSilently("mNotificationColor", overflowColor)
-                }
+                    val overflowColor = notification.getExtraFieldSilently("mSecondaryTextColor")
+                    if (overflowColor != null) {
+                        expandableNotificationRow.setFieldSilently("mNotificationColor", overflowColor)
+                    }
 
-                val mNotifyBackgroundColor =
-                    notification.getExtraFieldSilently("mNotifyBackgroundColor")
-                        ?: return@runAfter
+                    val mNotifyBackgroundColor =
+                        notification.getExtraFieldSilently("mNotifyBackgroundColor")
+                            ?: return@runCatching
 
-                val mCurrentBackgroundTint = try {
-                    expandableNotificationRow.callMethod("getCurrentBackgroundTint")
-                } catch (_: Throwable) {
-                    expandableNotificationRow.getField("mCurrentBackgroundTint")
-                } as Int
+                    val mCurrentBackgroundTint = try {
+                        expandableNotificationRow.callMethod("getCurrentBackgroundTint")
+                    } catch (_: Throwable) {
+                        expandableNotificationRow.getField("mCurrentBackgroundTint")
+                    } as Int
 
-                val calculatedBg = expandableNotificationRow
-                    .callMethodSilently("calculateBgColor", true, true) as? Int
-                    ?: mCurrentBackgroundTint
-                val usesTransparentBackground = calculatedBg.hasTransparency()
-                val bgColor = (mNotifyBackgroundColor as Int)
-                    .withSemiTransparency(isSemiTransparent = usesTransparentBackground)
+                    val calculatedBg = expandableNotificationRow
+                        .callMethodSilently("calculateBgColor", true, true) as? Int
+                        ?: mCurrentBackgroundTint
+                    val usesTransparentBackground = calculatedBg.hasTransparency()
+                    val bgColor = (mNotifyBackgroundColor as Int)
+                        .withSemiTransparency(isSemiTransparent = usesTransparentBackground)
 
-                if (mCurrentBackgroundTint == bgColor) return@runAfter
+                    if (mCurrentBackgroundTint == bgColor) return@runCatching
 
-                expandableNotificationRow.callMethodSilently("setBackgroundTintColor", bgColor)
-                expandableNotificationRow.setFieldSilently("mCurrentBackgroundTint", bgColor)
+                    expandableNotificationRow.callMethodSilently("setBackgroundTintColor", bgColor)
+                    expandableNotificationRow.setFieldSilently("mCurrentBackgroundTint", bgColor)
 
-                val notificationBackgroundView = expandableNotificationRow.getField(
-                    "mBackgroundNormal"
-                ) as View
+                    val notificationBackgroundView = expandableNotificationRow.getField(
+                        "mBackgroundNormal"
+                    ) as View
 
-                val bgDrawable = notificationBackgroundView.getFieldSilently(
-                    "mBackground"
-                ) as? Drawable
+                    val bgDrawable = notificationBackgroundView.getFieldSilently(
+                        "mBackground"
+                    ) as? Drawable
 
-                if (bgDrawable != null) {
-                    // Blur drawable support
-                    if (bgDrawable is LayerDrawable && bgDrawable.numberOfLayers > 2 &&
-                        bgDrawable.getDrawable(2)::class.java.simpleName.contains("BackgroundBlurDrawable")
-                    ) {
-                        bgDrawable.getDrawable(2).callMethod("setColor", bgColor)
-                    } else if (bgDrawable is LayerDrawable && bgDrawable.numberOfLayers > 2) {
-                        if (bgDrawable.numberOfLayers == 3) {
-                            bgDrawable.getDrawable(2)?.let { layer ->
-                                DrawableCompat.setTint(layer.mutate(), bgColor)
+                    if (bgDrawable != null) {
+                        // Blur drawable support
+                        if (bgDrawable is LayerDrawable && bgDrawable.numberOfLayers > 2 &&
+                            bgDrawable.getDrawable(2)::class.java.simpleName.contains("BackgroundBlurDrawable")
+                        ) {
+                            bgDrawable.getDrawable(2).callMethod("setColor", bgColor)
+                        } else if (bgDrawable is LayerDrawable && bgDrawable.numberOfLayers > 2) {
+                            if (bgDrawable.numberOfLayers == 3) {
+                                bgDrawable.getDrawable(2)?.let { layer ->
+                                    DrawableCompat.setTint(layer.mutate(), bgColor)
+                                }
+                            } else {
+                                var tintedAny = false
+                                for (i in 3 until bgDrawable.numberOfLayers) {
+                                    val layer = bgDrawable.getDrawable(i)
+                                    if (layer is android.graphics.drawable.GradientDrawable && layer.colors == null) {
+                                        DrawableCompat.setTint(layer.mutate(), bgColor)
+                                        tintedAny = true
+                                    }
+                                }
+                                if (!tintedAny) {
+                                    bgDrawable.getDrawable(bgDrawable.numberOfLayers - 1)?.let { layer ->
+                                        DrawableCompat.setTint(layer.mutate(), bgColor)
+                                    }
+                                }
                             }
                         } else {
-                            var tintedAny = false
-                            for (i in 3 until bgDrawable.numberOfLayers) {
-                                val layer = bgDrawable.getDrawable(i)
-                                if (layer is android.graphics.drawable.GradientDrawable && layer.colors == null) {
-                                    DrawableCompat.setTint(layer.mutate(), bgColor)
-                                    tintedAny = true
-                                }
-                            }
-                            if (!tintedAny) {
-                                bgDrawable.getDrawable(bgDrawable.numberOfLayers - 1)?.let { layer ->
-                                    DrawableCompat.setTint(layer.mutate(), bgColor)
-                                }
-                            }
+                            DrawableCompat.setTint(bgDrawable, bgColor)
                         }
-                    } else {
-                        DrawableCompat.setTint(bgDrawable, bgColor)
                     }
-                }
 
-                notificationBackgroundView.setFieldSilently("mTintColor", bgColor)
+                    notificationBackgroundView.setFieldSilently("mTintColor", bgColor)
 
-                notificationBackgroundView.post {
-                    notificationBackgroundView.invalidate()
+                    notificationBackgroundView.post {
+                        notificationBackgroundView.invalidate()
+                    }
                 }
             }
 
@@ -505,66 +546,72 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
             .runAfter { chain, _ ->
                 if (!coloredNotificationView) return@runAfter
 
-                if (chain.thisObject == null) return@runAfter
+                runCatching {
+                    if (chain.thisObject == null) return@runCatching
 
-                val mEntry = chain.thisObject.getFieldSilently("mNotificationEntry")
-                    ?: return@runAfter
-                val singleLineView = chain.thisObject.getFieldSilently("mSingleLineView")
-                    ?: return@runAfter
+                    val mEntry = chain.thisObject.getFieldSilently("mNotificationEntry")
+                        ?: return@runCatching
+                    val singleLineView = chain.thisObject.getFieldSilently("mSingleLineView")
+                        ?: return@runCatching
 
-                val mSbn = mEntry.getField("mSbn")
-                val mN = mSbn.callMethod("getNotification") as Notification
+                    val mSbn = mEntry.getField("mSbn")
+                    val mN = mSbn.callMethod("getNotification") as Notification
 
-                if (mN.getExtraFieldSilently("mSecondaryTextColor") != null) {
-                    val hybridNotificationView = singleLineView as LinearLayout
+                    if (mN.getExtraFieldSilently("mSecondaryTextColor") != null) {
+                        val hybridNotificationView = singleLineView as LinearLayout
 
-                    val mTitleView = hybridNotificationView.getField("mTitleView") as TextView
-                    mTitleView.setTextColor(mN.getExtraField("mPrimaryTextColor") as Int)
+                        val mTitleView = hybridNotificationView.getField("mTitleView") as TextView
+                        mTitleView.setTextColor(mN.getExtraField("mPrimaryTextColor") as Int)
 
-                    val mTextView = hybridNotificationView.getField("mTextView") as TextView
-                    mTextView.setTextColor(mN.getExtraField("mSecondaryTextColor") as Int)
+                        val mTextView = hybridNotificationView.getField("mTextView") as TextView
+                        mTextView.setTextColor(mN.getExtraField("mSecondaryTextColor") as Int)
+                    }
                 }
             }
 
         fun updateBeforeNotificationContent(args: List<Any?>) {
             if (!coloredNotificationView) return
 
-            var builder: Notification.Builder? = null
-            var mContext: Context? = null
+            runCatching {
+                var builder: Notification.Builder? = null
+                var mContext: Context? = null
 
-            args.forEach { arg ->
-                when (arg) {
-                    is Notification.Builder -> builder = arg
-                    is Context -> mContext = arg
+                args.forEach { arg ->
+                    when (arg) {
+                        is Notification.Builder -> builder = arg
+                        is Context -> mContext = arg
+                    }
                 }
+
+                if (builder == null || mContext == null) return@runCatching
+
+                val notification = builder.getField("mN") as Notification
+
+                notification.initializeColors(builder, mContext)
             }
-
-            if (builder == null || mContext == null) return
-
-            val notification = builder.getField("mN") as Notification
-
-            notification.initializeColors(builder, mContext)
         }
 
         fun updateAfterNotificationContent(args: List<Any?>, result: Any?) {
             if (!coloredNotificationView) return
 
-            var builder: Notification.Builder? = null
-            var mContext: Context? = null
+            runCatching {
+                var builder: Notification.Builder? = null
+                var mContext: Context? = null
 
-            args.forEach { arg ->
-                when (arg) {
-                    is Notification.Builder -> builder = arg
-                    is Context -> mContext = arg
+                args.forEach { arg ->
+                    when (arg) {
+                        is Notification.Builder -> builder = arg
+                        is Context -> mContext = arg
+                    }
                 }
+
+                if (builder == null || mContext == null) return@runCatching
+
+                val notification: Notification = builder.notification
+                val inflationProgress: Any = result ?: return@runCatching
+
+                notification.setTextColor(inflationProgress, mContext)
             }
-
-            if (builder == null || mContext == null) return
-
-            val notification: Notification = builder.notification
-            val inflationProgress: Any = result ?: return
-
-            notification.setTextColor(inflationProgress, mContext)
         }
 
         if (notificationContentInflaterClass != null &&
@@ -605,7 +652,7 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
         if (this is ColorDrawable) {
             return createBitmap(1, 1).apply { setPixel(0, 0, color) }
         }
-        if (this is BitmapDrawable && bitmap != null) {
+        if (this is BitmapDrawable && bitmap != null && !bitmap.isRecycled) {
             val src = bitmap
             val soft = if (src.config == Bitmap.Config.HARDWARE) {
                 src.copy(Bitmap.Config.ARGB_8888, false)
@@ -656,6 +703,20 @@ class ColorizeNotificationView(context: Context) : ModPack(context) {
 
     private companion object {
         const val MAX_QUANTIZE_SIZE = 72
+        const val MAX_PKG_COLOR_CACHE_SIZE = 128
         const val SCORE_GOOGLE_BLUE = -12417548
+        val COLOR_FIELDS = listOf(
+            "mBackgroundColor",
+            "mProtectionColor",
+            "mPrimaryTextColor",
+            "mSecondaryTextColor",
+            "mPrimaryAccentColor",
+            "mSecondaryAccentColor",
+            "mTertiaryAccentColor",
+            "mOnTertiaryAccentTextColor",
+            "mTertiaryFixedDimAccentColor",
+            "mOnTertiaryFixedAccentTextColor",
+            "mTextColor"
+        )
     }
 }

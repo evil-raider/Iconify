@@ -39,7 +39,6 @@ import com.drdisagree.iconify.xposed.core.hook.runAfter
 import com.drdisagree.iconify.xposed.core.layout.hookLayout
 import com.drdisagree.iconify.xposed.core.log.log
 import com.drdisagree.iconify.xposed.core.reflect.callMethod
-import com.drdisagree.iconify.xposed.core.reflect.callMethodSilently
 import com.drdisagree.iconify.xposed.core.reflect.callStaticMethod
 import com.drdisagree.iconify.xposed.core.reflect.findClass
 import com.drdisagree.iconify.xposed.core.reflect.getExtraFieldSilently
@@ -47,7 +46,6 @@ import com.drdisagree.iconify.xposed.core.reflect.getField
 import com.drdisagree.iconify.xposed.core.reflect.getFieldSilently
 import com.drdisagree.iconify.xposed.core.reflect.setExtraField
 import com.drdisagree.iconify.xposed.core.reflect.setField
-import com.drdisagree.iconify.xposed.core.reflect.setFieldSilently
 import com.drdisagree.iconify.xposed.core.resources.ResourceHookManager
 import com.drdisagree.iconify.xposed.modules.extras.SettingsLibUtils
 import com.drdisagree.iconify.xposed.modules.extras.utils.misc.StatusBarClock.getCenterClockView
@@ -416,21 +414,6 @@ class StatusbarMisc(context: Context) : ModPack(context) {
                                 if (statusBarClock.ellipsize != null) statusBarClock.ellipsize = null
                                 if (statusBarClock.maxWidth != Int.MAX_VALUE) statusBarClock.maxWidth = Int.MAX_VALUE
                                 statusBarClock.isSingleLine = true
-                                if (statusBarClock.getExtraFieldSilently("iconifyRightClockWatcher") != true) {
-                                    statusBarClock.setExtraField("iconifyRightClockWatcher", true)
-                                    statusBarClock.addTextChangedListener(object : TextWatcher {
-                                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                                        override fun afterTextChanged(s: Editable?) {
-                                            statusBarClock.post {
-                                                statusBarClock.requestLayout()
-                                                targetContainer.requestLayout()
-                                                (targetContainer.parent as? View)?.requestLayout()
-                                                statusBarContents?.requestLayout()
-                                            }
-                                        }
-                                    })
-                                }
                             }
                             if (!alreadyInPlace) {
                                 statusBarClock.post {
@@ -484,14 +467,6 @@ class StatusbarMisc(context: Context) : ModPack(context) {
             systemIcons?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 checkAndRestoreClock()
             }
-            systemIcons?.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
-                override fun onChildViewAdded(parent: View?, child: View?) {
-                    checkAndRestoreClock()
-                }
-                override fun onChildViewRemoved(parent: View?, child: View?) {
-                    checkAndRestoreClock()
-                }
-            })
         }
 
         phoneStatusBarViewClass
